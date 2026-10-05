@@ -39,16 +39,19 @@ def synthesize(
     piper_bin: str,
     model_path: str,
 ) -> list[tuple[int, int]]:
-    tmp_dir = Path(tempfile.mkdtemp())
-    part_paths: list[str] = []
-    timings: list[tuple[int, int]] = []
-    cursor = 0
-    for i, text in enumerate(texts):
-        part = str(tmp_dir / f"part-{i}.wav")
-        _run_piper(text, part, piper_bin, model_path)
-        dur = _wav_duration_ms(part)
-        timings.append((cursor, cursor + dur))
-        cursor += dur
-        part_paths.append(part)
-    _concat_wavs(part_paths, out_path)
+    if not texts:
+        raise ValueError("texts must not be empty")
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        part_paths: list[str] = []
+        timings: list[tuple[int, int]] = []
+        cursor = 0
+        for i, text in enumerate(texts):
+            part = str(tmp_dir / f"part-{i}.wav")
+            _run_piper(text, part, piper_bin, model_path)
+            dur = _wav_duration_ms(part)
+            timings.append((cursor, cursor + dur))
+            cursor += dur
+            part_paths.append(part)
+        _concat_wavs(part_paths, out_path)
     return timings
