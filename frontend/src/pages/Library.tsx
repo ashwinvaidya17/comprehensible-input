@@ -1,37 +1,188 @@
+import { type FormEvent, useCallback, useEffect, useState } from "react"
+import { LoaderCircle } from "lucide-react"
+
+import {
+  importTextLesson,
+  importYouTubeLesson,
+  listLessons,
+  type LessonSummary,
+} from "@/api"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
 
-const lessons = [
-  { title: "Waarom fietsen Nederlanders zoveel?", meta: "8:42 · YouTube", active: true },
-  { title: "Een ochtend op de markt", meta: "5:18 · Tekst" },
-  { title: "De geschiedenis van Amsterdam", meta: "12:06 · YouTube" },
-  { title: "Het weerbericht van vandaag", meta: "3:51 · Tekst" },
-]
+type LibraryProps = {
+  selectedId: number | null
+  onSelect: (id: number) => void
+}
 
-export function Library() {
+const sourceLabel = { text: "Tekst", youtube: "YouTube" } as const
+
+export function Library({ selectedId, onSelect }: LibraryProps) {
+  const [lessons, setLessons] = useState<LessonSummary[]>([])
+  const [youtubeUrl, setYoutubeUrl] = useState("")
+  const [title, setTitle] = useState("")
+  const [text, setText] = useState("")
+  const [submitting, setSubmitting] = useState(false)
+  const [navigateWhenReady, setNavigateWhenReady] = useState<number | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const loadLessons = useCallback(async () => {
+    try {
+      const next = await listLessons()
+      setLessons(next)
+      setError(null)
+      if (selectedId === null) {
+        const firstReady = next.find((lesson) => lesson.status === "ready")
+        if (firstReady) onSelect(firstReady.id)
+      }
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : "Lessen laden mislukt")
+    }
+  }, [onSelect, selectedId])
+
+  useEffect(() => {
+    // Loading remote state is the synchronization this effect owns.
+    // oxlint-disable-next-line react/set-state-in-effect
+    void loadLessons()
+  }, [loadLessons])
+
+  const hasActiveImport = lessons.some(
+    (lesson) => lesson.status === "pending" || lesson.status === "processing",
+  )
+
+  useEffect(() => {
+    if (!hasActiveImport) return
+    const timer = window.setInterval(() => void loadLessons(), 1000)
+    return () => window.clearInterval(timer)
+  }, [hasActiveImport, loadLessons])
+
+  useEffect(() => {
+    // Import completion is external state surfaced by polling.
+    // oxlint-disable-next-line react/set-state-in-effect
+    if (navigateWhenReady === null) return
+    const imported = lessons.find((lesson) => lesson.id === navigateWhenReady)
+    if (imported?.status === "ready") {
+      onSelect(imported.id)
+      // oxlint-disable-next-line react/set-state-in-effect
+      setNavigateWhenReady(null)
+    } else if (imported?.status === "error") {
+      setError(imported.error ?? "Importeren mislukt")
+      setNavigateWhenReady(null)
+    }
+  }, [lessons, navigateWhenReady, onSelect])
+
+  async function submitYouTube(event: FormEvent) {
+    event.preventDefault()
+    setSubmitting(true)
+    setError(null)
+    try {
+      const { id } = await importYouTubeLesson(youtubeUrl)
+      setYoutubeUrl("")
+      setNavigateWhenReady(id)
+      await loadLessons()
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : "Importeren mislukt")
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function submitText(event: FormEvent) {
+    event.preventDefault()
+    setSubmitting(true)
+    setError(null)
+    try {
+      const { id } = await importTextLesson(title, text)
+      setTitle("")
+      setText("")
+      setNavigateWhenReady(id)
+      await loadLessons()
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : "Importeren mislukt")
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   return (
-    <section className="min-h-0 flex-1">
+    <section className="flex min-h-0 flex-1 flex-col">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="text-sm font-semibold">Lessen</h2>
         <span className="text-xs text-muted-foreground">{lessons.length}</span>
       </div>
-      <ScrollArea className="h-[calc(100%-2rem)] pr-3">
+      <ScrollArea className="min-h-36 flex-1 pr-3">
         <div className="space-y-2">
           {lessons.map((lesson) => (
             <button
-              key={lesson.title}
+              key={lesson.id}
               type="button"
+              disabled={lesson.status !== "ready"}
+              onClick={() => onSelect(lesson.id)}
               className={cn(
-                "w-full rounded-xl border p-3 text-left transition-colors hover:bg-muted",
-                lesson.active && "border-sky-200 bg-sky-50",
+                "w-full rounded-xl border p-3 text-left transition-colors enabled:hover:bg-muted disabled:cursor-default disabled:opacity-70",
+                lesson.id === selectedId && "border-sky-200 bg-sky-50",
               )}
             >
               <span className="block text-sm font-medium leading-snug">{lesson.title}</span>
-              <span className="mt-1 block text-xs text-muted-foreground">{lesson.meta}</span>
+              <span className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+                {(lesson.status === "pending" || lesson.status === "processing") && (
+                  <LoaderCircle className="size-3 animate-spin" />
+                )}
+                {sourceLabel[lesson.source_type]}
+                {lesson.status !== "ready" && ` · ${lesson.status} ${lesson.progress}%`}
+              </span>
             </button>
           ))}
+          {lessons.length === 0 && (
+            <p className="py-5 text-center text-xs text-muted-foreground">Nog geen lessen</p>
+          )}
         </div>
       </ScrollArea>
+
+      <details className="mt-3 border-t pt-3">
+        <summary className="text-sm font-medium">Les importeren</summary>
+        <div className="mt-3 space-y-4">
+          <form className="flex gap-2" onSubmit={submitYouTube}>
+            <input
+              required
+              type="url"
+              value={youtubeUrl}
+              onChange={(event) => setYoutubeUrl(event.target.value)}
+              placeholder="YouTube-URL"
+              className="min-w-0 flex-1 rounded-md border bg-white px-2 py-1.5 text-sm"
+            />
+            <button
+              disabled={submitting}
+              className="rounded-md bg-stone-950 px-3 text-xs font-medium text-white disabled:opacity-50"
+            >
+              Voeg toe
+            </button>
+          </form>
+          <form className="space-y-2" onSubmit={submitText}>
+            <input
+              required
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              placeholder="Titel"
+              className="w-full rounded-md border bg-white px-2 py-1.5 text-sm"
+            />
+            <textarea
+              required
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              placeholder="Plak Nederlandse tekst…"
+              className="min-h-20 w-full resize-y rounded-md border bg-white px-2 py-1.5 text-sm"
+            />
+            <button
+              disabled={submitting}
+              className="w-full rounded-md bg-stone-950 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+            >
+              Maak tekstles
+            </button>
+          </form>
+        </div>
+      </details>
+      {error && <p className="mt-2 text-xs text-red-600">{error}</p>}
     </section>
   )
 }

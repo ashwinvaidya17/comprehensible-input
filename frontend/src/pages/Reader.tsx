@@ -1,6 +1,16 @@
-import { useState } from "react"
-import { BookOpen, Check, Clock3, Pause, Play, Sparkles } from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { BookOpen, Check, Clock3, LoaderCircle, Pause, Play, Sparkles } from "lucide-react"
 
+import {
+  getLesson,
+  lookupWord,
+  mediaUrl,
+  patchWord,
+  type Lesson,
+  type Token,
+  type Word,
+  type WordStatus,
+} from "@/api"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Separator } from "@/components/ui/separator"
@@ -8,88 +18,183 @@ import { Slider } from "@/components/ui/slider"
 import { cn } from "@/lib/utils"
 import { Library } from "@/pages/Library"
 
-type WordStatus = "unknown" | "learning" | "known"
-
-type Token = {
-  text: string
-  status?: WordStatus
-}
-
-const transcript: { time: string; current?: boolean; tokens: Token[] }[] = [
-  {
-    time: "0:00",
-    tokens: [
-      { text: "Nederland", status: "known" },
-      { text: "staat", status: "known" },
-      { text: "bekend", status: "learning" },
-      { text: "als", status: "known" },
-      { text: "fietsland.", status: "unknown" },
-    ],
-  },
-  {
-    time: "0:05",
-    current: true,
-    tokens: [
-      { text: "Maar", status: "known" },
-      { text: "waarom", status: "known" },
-      { text: "pakken", status: "unknown" },
-      { text: "Nederlanders", status: "known" },
-      { text: "zo", status: "known" },
-      { text: "vaak", status: "learning" },
-      { text: "de", status: "known" },
-      { text: "fiets?", status: "known" },
-    ],
-  },
-  {
-    time: "0:10",
-    tokens: [
-      { text: "Dat", status: "known" },
-      { text: "komt", status: "known" },
-      { text: "onder", status: "known" },
-      { text: "andere", status: "known" },
-      { text: "door", status: "known" },
-      { text: "de", status: "known" },
-      { text: "vlakke", status: "unknown" },
-      { text: "wegen", status: "learning" },
-      { text: "en", status: "known" },
-      { text: "goede", status: "known" },
-      { text: "fietspaden.", status: "unknown" },
-    ],
-  },
-  {
-    time: "0:17",
-    tokens: [
-      { text: "Ook", status: "known" },
-      { text: "is", status: "known" },
-      { text: "fietsen", status: "known" },
-      { text: "goedkoop,", status: "learning" },
-      { text: "gezond", status: "unknown" },
-      { text: "en", status: "known" },
-      { text: "heel", status: "known" },
-      { text: "gewoon.", status: "known" },
-    ],
-  },
-]
-
 const tint: Record<WordStatus, string> = {
   unknown: "bg-sky-100 text-sky-950 hover:bg-sky-200",
   learning: "bg-amber-100 text-amber-950 hover:bg-amber-200",
   known: "hover:bg-muted",
 }
 
+const statusLabel: Record<WordStatus, string> = {
+  unknown: "Nieuw",
+  learning: "Leren",
+  known: "Bekend",
+}
+
+type SelectedWord = Token & { segmentIndex: number }
+
+function idFromHash(): number | null {
+  const match = window.location.hash.match(/^#\/lessons\/(\d+)$/)
+  return match ? Number(match[1]) : null
+}
+
+function formatTime(seconds: number) {
+  const safeSeconds = Number.isFinite(seconds) ? Math.max(0, seconds) : 0
+  return `${Math.floor(safeSeconds / 60)}:${Math.floor(safeSeconds % 60)
+    .toString()
+    .padStart(2, "0")}`
+}
+
 export function Reader() {
+  const audioRef = useRef<HTMLAudioElement>(null)
+  const [lessonId, setLessonId] = useState<number | null>(idFromHash)
+  const [lesson, setLesson] = useState<Lesson | null>(null)
+  const [selectedWord, setSelectedWord] = useState<SelectedWord | null>(null)
+  const [currentSegment, setCurrentSegment] = useState(0)
+  const [currentTime, setCurrentTime] = useState(0)
+  const [duration, setDuration] = useState(0)
   const [playing, setPlaying] = useState(false)
-  const [status, setStatus] = useState<WordStatus>("learning")
+  const [loadingWord, setLoadingWord] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const nextId = idFromHash()
+      setLessonId(nextId)
+      if (nextId === null) setLesson(null)
+    }
+    window.addEventListener("hashchange", onHashChange)
+    return () => window.removeEventListener("hashchange", onHashChange)
+  }, [])
+
+  const selectLesson = useCallback((id: number) => {
+    window.location.hash = `/lessons/${id}`
+    setLessonId(id)
+  }, [])
+
+  useEffect(() => {
+    if (lessonId === null) return
+    let cancelled = false
+    getLesson(lessonId)
+      .then((nextLesson) => {
+        if (cancelled) return
+        setLesson(nextLesson)
+        setSelectedWord(null)
+        setCurrentSegment(0)
+        setCurrentTime(0)
+        setDuration((nextLesson.segments.at(-1)?.end_ms ?? 0) / 1000)
+      })
+      .catch((loadError) => {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : "Les laden mislukt")
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [lessonId])
+
+  function mergeWord(word: Word) {
+    setLesson((current) =>
+      current
+        ? {
+            ...current,
+            segments: current.segments.map((segment) => ({
+              ...segment,
+              tokens: segment.tokens.map((token) =>
+                token.key === word.key ? { ...token, ...word } : token,
+              ),
+            })),
+          }
+        : current,
+    )
+    setSelectedWord((current) =>
+      current?.key === word.key ? { ...current, ...word } : current,
+    )
+  }
+
+  async function selectWord(token: Token, segmentIndex: number) {
+    setSelectedWord({ ...token, segmentIndex })
+    if (token.gloss || !lesson) return
+    setLoadingWord(true)
+    setError(null)
+    const context = lesson.segments
+      .slice(Math.max(0, segmentIndex - 1), segmentIndex + 2)
+      .map((segment) => segment.text)
+      .join(" ")
+    try {
+      mergeWord(await lookupWord(token.key, token.surface, context))
+    } catch (lookupError) {
+      setError(lookupError instanceof Error ? lookupError.message : "Woordenboek niet beschikbaar")
+    } finally {
+      setLoadingWord(false)
+    }
+  }
+
+  async function setWordStatus(status: WordStatus) {
+    if (!selectedWord) return
+    try {
+      mergeWord(await patchWord(selectedWord.key, { status }))
+    } catch (patchError) {
+      setError(patchError instanceof Error ? patchError.message : "Woord bijwerken mislukt")
+    }
+  }
+
+  async function saveNote() {
+    if (!selectedWord) return
+    try {
+      mergeWord(await patchWord(selectedWord.key, { note: selectedWord.note }))
+    } catch (patchError) {
+      setError(patchError instanceof Error ? patchError.message : "Notitie opslaan mislukt")
+    }
+  }
+
+  function updatePlaybackTime(seconds: number) {
+    setCurrentTime(seconds)
+    if (lesson) {
+      const index = lesson.segments.findIndex(
+        (segment) => seconds * 1000 >= segment.start_ms && seconds * 1000 < segment.end_ms,
+      )
+      if (index >= 0) setCurrentSegment(index)
+    }
+  }
+
+  function seek(seconds: number) {
+    if (audioRef.current) audioRef.current.currentTime = seconds
+    updatePlaybackTime(seconds)
+  }
+
+  async function togglePlayback() {
+    const audio = audioRef.current
+    if (!audio) return
+    try {
+      if (audio.paused) await audio.play()
+      else audio.pause()
+    } catch {
+      setError("Audio kon niet worden afgespeeld")
+    }
+  }
+
+  const fallbackDuration = (lesson?.segments.at(-1)?.end_ms ?? 0) / 1000
+  const playerDuration = duration || fallbackDuration
+  const source = mediaUrl(lesson?.media_path ?? null)
 
   return (
     <div className="min-h-dvh bg-stone-50 text-stone-950">
       <header className="flex h-14 items-center justify-between border-b bg-white px-5">
-        <div className="flex items-center gap-2 font-semibold">
+        <button
+          type="button"
+          onClick={() => {
+            window.location.hash = ""
+            setLessonId(null)
+            setLesson(null)
+          }}
+          className="flex items-center gap-2 font-semibold"
+        >
           <span className="grid size-8 place-items-center rounded-lg bg-stone-950 text-white">
             <BookOpen className="size-4" />
           </span>
           Begrijpelijk
-        </div>
+        </button>
         <span className="text-sm text-muted-foreground">Nederlands</span>
       </header>
 
@@ -98,21 +203,32 @@ export function Reader() {
           <div className="relative aspect-video overflow-hidden rounded-2xl bg-stone-900 text-white shadow-sm">
             <div className="absolute inset-0 bg-[radial-gradient(circle_at_70%_25%,rgba(56,189,248,0.25),transparent_35%),linear-gradient(135deg,#1c1917,#292524)]" />
             <div className="absolute inset-0 grid place-items-center">
-              <div className="text-center">
+              <button type="button" onClick={togglePlayback} disabled={!source} className="text-center disabled:cursor-default">
                 <span className="mx-auto mb-4 grid size-16 place-items-center rounded-full bg-white/15 backdrop-blur">
-                  <Play className="ml-1 size-7 fill-white" />
+                  {playing ? <Pause className="size-7 fill-white" /> : <Play className="ml-1 size-7 fill-white" />}
                 </span>
-                <p className="text-lg font-medium">Waarom fietsen Nederlanders zoveel?</p>
-                <p className="mt-1 text-sm text-white/60">NOS op 3 · 8:42</p>
-              </div>
+                <p className="text-lg font-medium">{lesson?.title ?? "Kies of importeer een les"}</p>
+                {lesson && <p className="mt-1 text-sm text-white/60">{lesson.source_type === "youtube" ? "YouTube" : "Tekstles"}</p>}
+              </button>
             </div>
+            {source && (
+              <audio
+                ref={audioRef}
+                src={source}
+                onPlay={() => setPlaying(true)}
+                onPause={() => setPlaying(false)}
+                onLoadedMetadata={(event) => setDuration(event.currentTarget.duration)}
+                onTimeUpdate={(event) => updatePlaybackTime(event.currentTarget.currentTime)}
+                onEnded={() => setPlaying(false)}
+              />
+            )}
           </div>
 
           <section className="rounded-2xl border bg-white shadow-sm">
             <div className="flex items-center justify-between border-b px-5 py-4">
               <div>
                 <h1 className="font-semibold">Transcript</h1>
-                <p className="text-sm text-muted-foreground">Klik op een woord voor de betekenis</p>
+                <p className="text-sm text-muted-foreground">Klik op een regel om te zoeken, of op een woord voor de betekenis</p>
               </div>
               <div className="flex gap-3 text-xs text-muted-foreground">
                 <span><i className="mr-1 inline-block size-2 rounded-full bg-sky-300" />Nieuw</span>
@@ -121,28 +237,41 @@ export function Reader() {
             </div>
             <ScrollArea className="h-[340px]">
               <div className="space-y-1 p-3">
-                {transcript.map((line) => (
-                  <button
-                    key={line.time}
-                    type="button"
+                {lesson?.segments.map((segment, segmentIndex) => (
+                  <div
+                    key={segment.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => seek(segment.start_ms / 1000)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") seek(segment.start_ms / 1000)
+                    }}
                     className={cn(
                       "flex w-full gap-4 rounded-xl px-3 py-4 text-left transition-colors hover:bg-stone-50",
-                      line.current && "bg-sky-50 ring-1 ring-inset ring-sky-100",
+                      segmentIndex === currentSegment && "bg-sky-50 ring-1 ring-inset ring-sky-100",
                     )}
                   >
-                    <span className="w-10 pt-1 font-mono text-xs text-muted-foreground">{line.time}</span>
+                    <span className="w-10 pt-1 font-mono text-xs text-muted-foreground">
+                      {formatTime(segment.start_ms / 1000)}
+                    </span>
                     <span className="flex-1 text-[1.05rem] leading-8">
-                      {line.tokens.map((token, index) => (
-                        <span
-                          key={`${token.text}-${index}`}
-                          className={cn("mr-1 rounded px-0.5 py-0.5 transition-colors", tint[token.status ?? "known"])}
+                      {segment.tokens.map((token) => (
+                        <button
+                          type="button"
+                          key={`${segment.id}-${token.idx}`}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            void selectWord(token, segmentIndex)
+                          }}
+                          className={cn("mr-1 rounded px-0.5 py-0.5 transition-colors", tint[token.status])}
                         >
-                          {token.text}
-                        </span>
+                          {token.surface}
+                        </button>
                       ))}
                     </span>
-                  </button>
+                  </div>
                 ))}
+                {!lesson && <p className="py-16 text-center text-sm text-muted-foreground">Selecteer een les in de bibliotheek.</p>}
               </div>
             </ScrollArea>
           </section>
@@ -153,39 +282,50 @@ export function Reader() {
             <div className="flex items-start justify-between">
               <div>
                 <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Geselecteerd woord</p>
-                <h2 className="mt-2 text-3xl font-semibold">pakken</h2>
+                <h2 className="mt-2 text-3xl font-semibold">{selectedWord?.surface ?? "—"}</h2>
               </div>
-              <span className="rounded-full bg-sky-100 px-2 py-1 text-xs font-medium text-sky-800">nieuw</span>
+              {selectedWord && (
+                <span className={cn("rounded-full px-2 py-1 text-xs font-medium", tint[selectedWord.status])}>
+                  {statusLabel[selectedWord.status]}
+                </span>
+              )}
             </div>
-            <div className="mt-5 rounded-xl bg-stone-50 p-4">
+            <div className="mt-5 min-h-28 rounded-xl bg-stone-50 p-4">
               <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                <Sparkles className="size-3.5" />
+                {loadingWord ? <LoaderCircle className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
                 Contextuele betekenis
               </div>
-              <p className="text-lg font-medium">to take / grab</p>
-              <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-                “Pakken” betekent hier dat mensen ervoor kiezen om de fiets te gebruiken.
-              </p>
+              <p className="text-lg font-medium">{selectedWord?.gloss ?? (selectedWord ? "Betekenis ophalen…" : "Kies een woord")}</p>
+              {selectedWord && (
+                <textarea
+                  value={selectedWord.note ?? ""}
+                  onChange={(event) => setSelectedWord({ ...selectedWord, note: event.target.value })}
+                  onBlur={() => void saveNote()}
+                  placeholder="Eigen notitie…"
+                  className="mt-3 min-h-14 w-full resize-y rounded-md border bg-white p-2 text-sm"
+                />
+              )}
             </div>
             <div className="mt-4 grid grid-cols-3 gap-2">
-              {(["unknown", "learning", "known"] as const).map((value) => (
+              {(["unknown", "learning", "known"] as const).map((status) => (
                 <Button
-                  key={value}
+                  key={status}
                   type="button"
-                  variant={status === value ? "default" : "outline"}
+                  disabled={!selectedWord}
+                  variant={selectedWord?.status === status ? "default" : "outline"}
                   size="sm"
-                  onClick={() => setStatus(value)}
-                  className="capitalize"
+                  onClick={() => void setWordStatus(status)}
                 >
-                  {value === "known" && <Check />}
-                  {{ unknown: "Nieuw", learning: "Leren", known: "Bekend" }[value]}
+                  {status === "known" && <Check />}
+                  {statusLabel[status]}
                 </Button>
               ))}
             </div>
+            {error && <p className="mt-3 text-xs text-red-600">{error}</p>}
           </section>
 
           <Separator />
-          <Library />
+          <Library selectedId={lessonId} onSelect={selectLesson} />
         </aside>
       </main>
 
@@ -194,15 +334,22 @@ export function Reader() {
           <Button
             type="button"
             size="icon-lg"
+            disabled={!source}
             aria-label={playing ? "Pauzeren" : "Afspelen"}
-            onClick={() => setPlaying((value) => !value)}
+            onClick={togglePlayback}
             className="rounded-full"
           >
             {playing ? <Pause className="fill-current" /> : <Play className="ml-0.5 fill-current" />}
           </Button>
-          <span className="w-10 font-mono text-xs">0:08</span>
-          <Slider aria-label="Afspeelpositie" defaultValue={[8]} max={522} step={1} />
-          <span className="w-10 font-mono text-xs text-muted-foreground">8:42</span>
+          <span className="w-10 font-mono text-xs">{formatTime(currentTime)}</span>
+          <Slider
+            aria-label="Afspeelpositie"
+            value={[currentTime]}
+            max={playerDuration || 1}
+            step={0.1}
+            onValueChange={(value) => seek(value[0] ?? 0)}
+          />
+          <span className="w-10 font-mono text-xs text-muted-foreground">{formatTime(playerDuration)}</span>
           <div className="hidden items-center gap-1 text-xs text-muted-foreground sm:flex">
             <Clock3 className="size-3.5" />
             1×
@@ -212,4 +359,3 @@ export function Reader() {
     </div>
   )
 }
-
