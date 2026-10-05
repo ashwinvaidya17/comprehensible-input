@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from app.adapters.ollama import gloss_word
 from app.adapters.tts import synthesize
 from app.adapters.whisper import transcribe
 from app.adapters.ytdlp import download_audio
@@ -40,6 +41,7 @@ def create_app(db_path: str = "data/app.db", media_dir: str = "media") -> FastAP
     app.state.tts_fn = _make_tts_fn()
     app.state.youtube_download_fn = download_audio
     app.state.youtube_transcribe_fn = transcribe
+    app.state.gloss_fn = gloss_word
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173"],

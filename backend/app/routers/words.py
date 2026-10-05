@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Request
+import httpx
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from app.adapters.ollama import gloss_word
@@ -31,6 +32,10 @@ def lookup_word(key: str, body: WordLookup, request: Request):
     existing = get_word(conn, key)
     if existing and existing.get("gloss"):
         return WordOut(**existing)
-    gloss = gloss_word(body.surface, body.context)
+    gloss_fn = getattr(request.app.state, "gloss_fn", gloss_word)
+    try:
+        gloss = gloss_fn(body.surface, body.context)
+    except (httpx.HTTPError, OSError):
+        raise HTTPException(status_code=503, detail="Ollama unavailable")
     upsert_word(conn, key, "learning", gloss=gloss)
     return WordOut(**get_word(conn, key))
