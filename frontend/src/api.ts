@@ -26,7 +26,7 @@ export type Segment = {
 export type LessonSummary = {
   id: number
   title: string
-  source_type: "text" | "youtube"
+  source_type: "text" | "epub" | "youtube"
   source_url: string | null
   status: "pending" | "processing" | "ready" | "error"
   progress: number
@@ -49,8 +49,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       : init?.headers,
   })
   if (!response.ok) {
-    const body = await response.json().catch(() => null)
-    throw new Error(body?.detail ?? `Request failed (${response.status})`)
+    const body = (await response.json().catch(() => null)) as { detail?: unknown } | null
+    const detail = body?.detail
+    const message =
+      typeof detail === "string"
+        ? detail
+        : Array.isArray(detail)
+          ? detail
+              .map((item) =>
+                typeof item === "object" && item !== null && "msg" in item
+                  ? String(item.msg)
+                  : String(item),
+              )
+              .join("; ")
+          : `Request failed (${response.status})`
+    throw new Error(message)
   }
   return response.json() as Promise<T>
 }

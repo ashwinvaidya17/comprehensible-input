@@ -24,3 +24,25 @@ test("API helpers request lessons and normalize absolute media paths", async () 
     globalThis.fetch = originalFetch
   }
 })
+
+test("API helpers render validation detail arrays as messages", async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        detail: [
+          { loc: ["body", "title"], msg: "Field required", type: "missing" },
+          { loc: ["body", "text"], msg: "Field required", type: "missing" },
+        ],
+      }),
+      { status: 422, headers: { "content-type": "application/json" } },
+    )) as typeof fetch
+
+  try {
+    await assert.rejects(listLessons(), {
+      message: "Field required; Field required",
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

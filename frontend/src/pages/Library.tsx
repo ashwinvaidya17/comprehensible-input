@@ -16,7 +16,7 @@ type LibraryProps = {
   onSelect: (id: number) => void
 }
 
-const sourceLabel = { text: "Tekst", youtube: "YouTube" } as const
+const sourceLabel = { text: "Tekst", epub: "E-book", youtube: "YouTube" } as const
 
 export function Library({ selectedId, onSelect }: LibraryProps) {
   const [lessons, setLessons] = useState<LessonSummary[]>([])
@@ -26,16 +26,18 @@ export function Library({ selectedId, onSelect }: LibraryProps) {
   const [submitting, setSubmitting] = useState(false)
   const [navigateWhenReady, setNavigateWhenReady] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const didInitialLoad = useRef(false)
 
   const loadLessons = useCallback(async () => {
     try {
       const next = await listLessons()
       setLessons(next)
       setError(null)
-      if (selectedId === null) {
+      if (!didInitialLoad.current && selectedId === null) {
         const firstReady = next.find((lesson) => lesson.status === "ready")
         if (firstReady) onSelect(firstReady.id)
       }
+      didInitialLoad.current = true
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "Lessen laden mislukt")
     }
@@ -48,7 +50,9 @@ export function Library({ selectedId, onSelect }: LibraryProps) {
   }, [loadLessons])
 
   const lessonsRef = useRef(lessons)
-  lessonsRef.current = lessons
+  useEffect(() => {
+    lessonsRef.current = lessons
+  }, [lessons])
 
   const pollActiveStatuses = useCallback(async () => {
     const activeIds = lessonsRef.current

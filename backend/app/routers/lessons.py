@@ -1,9 +1,11 @@
+import json
 import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
+from app.db import get_connection
 from app.pipelines.text_import import extract_epub_text, import_text_lesson
 from app.pipelines.youtube_import import import_youtube_lesson
 
@@ -20,7 +22,7 @@ class YouTubeLessonIn(BaseModel):
 
 
 def _run_import(request: Request, lesson_id: int, title: str, text: str) -> None:
-    conn = request.app.state.db
+    conn = get_connection(request.app.state.db_path)
     try:
         import_text_lesson(
             conn,
@@ -36,17 +38,23 @@ def _run_import(request: Request, lesson_id: int, title: str, text: str) -> None
             ("error", str(exc), lesson_id),
         )
         conn.commit()
+    finally:
+        conn.close()
 
 
 def _run_youtube_import(request: Request, lesson_id: int, url: str) -> None:
-    import_youtube_lesson(
-        request.app.state.db,
-        request.app.state.media_dir,
-        url,
-        download_fn=request.app.state.youtube_download_fn,
-        transcribe_fn=request.app.state.youtube_transcribe_fn,
-        lesson_id=lesson_id,
-    )
+    conn = get_connection(request.app.state.db_path)
+    try:
+        import_youtube_lesson(
+            conn,
+            request.app.state.media_dir,
+            url,
+            download_fn=request.app.state.youtube_download_fn,
+            transcribe_fn=request.app.state.youtube_transcribe_fn,
+            lesson_id=lesson_id,
+        )
+    finally:
+        conn.close()
 
 
 @router.post("/text")
@@ -72,14 +80,24 @@ async def post_text_lesson(request: Request, background_tasks: BackgroundTasks):
             try:
                 tmp.write(data)
                 tmp.close()
-                text = extract_epub_text(tmp.name)
+                try:
+                    text = extract_epub_text(tmp.name)
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=400, detail="could not read epub"
+                    ) from exc
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
             source_type = "epub"
         elif not text:
             raise HTTPException(status_code=422, detail="text or file required")
     else:
-        body = TextLessonIn.model_validate(await request.json())
+        try:
+            body = TextLessonIn.model_validate(await request.json())
+        except (json.JSONDecodeError, ValidationError) as exc:
+            raise HTTPException(
+                status_code=400, detail="invalid request body"
+            ) from exc
         title = body.title
         text = body.text
 

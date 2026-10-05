@@ -66,7 +66,9 @@ def import_text_lesson(
     )
     conn.commit()
 
-    for idx, (sentence, (start_ms, end_ms)) in enumerate(zip(sentences, timings)):
+    for idx, (sentence, (start_ms, end_ms)) in enumerate(
+        zip(sentences, timings, strict=True)
+    ):
         cursor = conn.execute(
             "INSERT INTO segments(lesson_id, idx, start_ms, end_ms, text) "
             "VALUES(?,?,?,?,?)",
