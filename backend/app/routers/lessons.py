@@ -1,0 +1,96 @@
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from pydantic import BaseModel
+
+from app.pipelines.text_import import import_text_lesson
+
+router = APIRouter(prefix="/api/lessons", tags=["lessons"])
+
+
+class TextLessonIn(BaseModel):
+    title: str
+    text: str
+
+
+def _run_import(request: Request, lesson_id: int, title: str, text: str) -> None:
+    conn = request.app.state.db
+    try:
+        import_text_lesson(
+            conn,
+            request.app.state.media_dir,
+            title,
+            text,
+            request.app.state.tts_fn,
+            lesson_id=lesson_id,
+        )
+    except Exception as exc:
+        conn.execute(
+            "UPDATE lessons SET status=?, error=? WHERE id=?",
+            ("error", str(exc), lesson_id),
+        )
+        conn.commit()
+
+
+@router.post("/text")
+def post_text_lesson(
+    body: TextLessonIn, request: Request, background_tasks: BackgroundTasks
+):
+    cursor = request.app.state.db.execute(
+        "INSERT INTO lessons(title, source_type, status, progress) VALUES(?,?,?,?)",
+        (body.title, "text", "pending", 0),
+    )
+    request.app.state.db.commit()
+    lesson_id = cursor.lastrowid
+    if request.app.state.sync_jobs:
+        _run_import(request, lesson_id, body.title, body.text)
+    else:
+        background_tasks.add_task(_run_import, request, lesson_id, body.title, body.text)
+    return {"id": lesson_id}
+
+
+@router.get("")
+def list_lessons(request: Request):
+    rows = request.app.state.db.execute(
+        "SELECT id, title, source_type, source_url, status, progress, error, "
+        "media_path, created_at FROM lessons ORDER BY created_at DESC, id DESC"
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@router.get("/{lesson_id}")
+def get_lesson(lesson_id: int, request: Request):
+    lesson = request.app.state.db.execute(
+        "SELECT id, title, source_type, source_url, status, progress, error, "
+        "media_path, created_at FROM lessons WHERE id=?",
+        (lesson_id,),
+    ).fetchone()
+    if lesson is None:
+        raise HTTPException(status_code=404, detail="lesson not found")
+
+    segments = request.app.state.db.execute(
+        "SELECT id, idx, start_ms, end_ms, text FROM segments "
+        "WHERE lesson_id=? ORDER BY idx",
+        (lesson_id,),
+    ).fetchall()
+    result = dict(lesson)
+    result["segments"] = []
+    for segment in segments:
+        segment_result = dict(segment)
+        tokens = request.app.state.db.execute(
+            "SELECT t.idx, t.surface, t.key, COALESCE(w.status, 'unknown') AS status, "
+            "w.gloss, w.note FROM tokens t LEFT JOIN words w ON w.key=t.key "
+            "WHERE t.segment_id=? ORDER BY t.idx",
+            (segment["id"],),
+        ).fetchall()
+        segment_result["tokens"] = [dict(token) for token in tokens]
+        result["segments"].append(segment_result)
+    return result
+
+
+@router.get("/{lesson_id}/status")
+def get_lesson_status(lesson_id: int, request: Request):
+    row = request.app.state.db.execute(
+        "SELECT status, progress, error FROM lessons WHERE id=?", (lesson_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="lesson not found")
+    return dict(row)
