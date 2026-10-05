@@ -1,7 +1,8 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react"
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { LoaderCircle } from "lucide-react"
 
 import {
+  getLessonStatus,
   importTextLesson,
   importYouTubeLesson,
   listLessons,
@@ -46,30 +47,75 @@ export function Library({ selectedId, onSelect }: LibraryProps) {
     void loadLessons()
   }, [loadLessons])
 
+  const lessonsRef = useRef(lessons)
+  lessonsRef.current = lessons
+
+  const pollActiveStatuses = useCallback(async () => {
+    const activeIds = lessonsRef.current
+      .filter((lesson) => lesson.status === "pending" || lesson.status === "processing")
+      .map((lesson) => lesson.id)
+    if (activeIds.length === 0) return
+
+    const results = await Promise.all(
+      activeIds.map(async (id) => {
+        try {
+          const status = await getLessonStatus(id)
+          return { id, status }
+        } catch {
+          return null
+        }
+      }),
+    )
+
+    setLessons((prev) => {
+      let next = prev
+      for (const result of results) {
+        if (!result) continue
+        next = next.map((lesson) =>
+          lesson.id === result.id ? { ...lesson, ...result.status } : lesson,
+        )
+      }
+      return next
+    })
+  }, [])
+
   const hasActiveImport = lessons.some(
     (lesson) => lesson.status === "pending" || lesson.status === "processing",
   )
 
   useEffect(() => {
     if (!hasActiveImport) return
-    const timer = window.setInterval(() => void loadLessons(), 1000)
+    void pollActiveStatuses()
+    const timer = window.setInterval(() => void pollActiveStatuses(), 1000)
     return () => window.clearInterval(timer)
-  }, [hasActiveImport, loadLessons])
+  }, [hasActiveImport, pollActiveStatuses])
 
   useEffect(() => {
-    // Import completion is external state surfaced by polling.
-    // oxlint-disable-next-line react/set-state-in-effect
     if (navigateWhenReady === null) return
-    const imported = lessons.find((lesson) => lesson.id === navigateWhenReady)
-    if (imported?.status === "ready") {
-      onSelect(imported.id)
-      // oxlint-disable-next-line react/set-state-in-effect
-      setNavigateWhenReady(null)
-    } else if (imported?.status === "error") {
-      setError(imported.error ?? "Importeren mislukt")
-      setNavigateWhenReady(null)
+
+    const id = navigateWhenReady
+    const poll = async () => {
+      try {
+        const status = await getLessonStatus(id)
+        setLessons((prev) =>
+          prev.map((lesson) => (lesson.id === id ? { ...lesson, ...status } : lesson)),
+        )
+        if (status.status === "ready") {
+          onSelect(id)
+          setNavigateWhenReady(null)
+        } else if (status.status === "error") {
+          setError(status.error ?? "Importeren mislukt")
+          setNavigateWhenReady(null)
+        }
+      } catch {
+        // keep polling until ready/error or unmount
+      }
     }
-  }, [lessons, navigateWhenReady, onSelect])
+
+    void poll()
+    const timer = window.setInterval(() => void poll(), 1000)
+    return () => window.clearInterval(timer)
+  }, [navigateWhenReady, onSelect])
 
   async function submitYouTube(event: FormEvent) {
     event.preventDefault()
