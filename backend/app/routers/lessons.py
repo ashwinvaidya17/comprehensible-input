@@ -1,7 +1,10 @@
+import tempfile
+from pathlib import Path
+
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from pydantic import BaseModel
 
-from app.pipelines.text_import import import_text_lesson
+from app.pipelines.text_import import extract_epub_text, import_text_lesson
 from app.pipelines.youtube_import import import_youtube_lesson
 
 router = APIRouter(prefix="/api/lessons", tags=["lessons"])
@@ -47,19 +50,49 @@ def _run_youtube_import(request: Request, lesson_id: int, url: str) -> None:
 
 
 @router.post("/text")
-def post_text_lesson(
-    body: TextLessonIn, request: Request, background_tasks: BackgroundTasks
-):
+async def post_text_lesson(request: Request, background_tasks: BackgroundTasks):
+    content_type = request.headers.get("content-type", "")
+    source_type = "text"
+
+    if content_type.startswith("multipart/form-data"):
+        form = await request.form()
+        title_val = form.get("title")
+        title = title_val if isinstance(title_val, str) else str(title_val or "")
+        if not title.strip():
+            raise HTTPException(status_code=422, detail="title required")
+
+        upload = form.get("file")
+        text_val = form.get("text")
+        text = text_val.strip() if isinstance(text_val, str) else None
+
+        if upload is not None and hasattr(upload, "read"):
+            data = await upload.read()
+            suffix = Path(getattr(upload, "filename", "") or "book.epub").suffix or ".epub"
+            tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+            try:
+                tmp.write(data)
+                tmp.close()
+                text = extract_epub_text(tmp.name)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+            source_type = "epub"
+        elif not text:
+            raise HTTPException(status_code=422, detail="text or file required")
+    else:
+        body = TextLessonIn.model_validate(await request.json())
+        title = body.title
+        text = body.text
+
     cursor = request.app.state.db.execute(
         "INSERT INTO lessons(title, source_type, status, progress) VALUES(?,?,?,?)",
-        (body.title, "text", "pending", 0),
+        (title, source_type, "pending", 0),
     )
     request.app.state.db.commit()
     lesson_id = cursor.lastrowid
     if request.app.state.sync_jobs:
-        _run_import(request, lesson_id, body.title, body.text)
+        _run_import(request, lesson_id, title, text)
     else:
-        background_tasks.add_task(_run_import, request, lesson_id, body.title, body.text)
+        background_tasks.add_task(_run_import, request, lesson_id, title, text)
     return {"id": lesson_id}
 
 

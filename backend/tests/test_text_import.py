@@ -1,8 +1,25 @@
 from pathlib import Path
 
+from ebooklib import epub
+
 from app.db import get_connection, init_schema
-from app.pipelines.text_import import import_text_lesson
+from app.pipelines.text_import import extract_epub_text, import_text_lesson
 from app.sentences import split_sentences
+
+
+def _write_epub(path: Path, html: str) -> None:
+    book = epub.EpubBook()
+    book.set_identifier("test")
+    book.set_title("Test")
+    book.set_language("nl")
+    chapter = epub.EpubHtml(title="Ch1", file_name="ch1.xhtml", lang="nl")
+    chapter.content = f"<html><body>{html}</body></html>"
+    book.add_item(chapter)
+    book.toc = (chapter,)
+    book.add_item(epub.EpubNcx())
+    book.add_item(epub.EpubNav())
+    book.spine = ["nav", chapter]
+    epub.write_epub(str(path), book)
 
 
 def test_split_sentences():
@@ -49,5 +66,31 @@ def test_post_text_lesson(client):
     lesson_id = response.json()["id"]
     detail = client.get(f"/api/lessons/{lesson_id}")
     assert detail.status_code == 200
+    assert detail.json()["status"] == "ready"
+    assert len(detail.json()["segments"]) == 1
+
+
+def test_extract_epub_text(tmp_path):
+    path = tmp_path / "demo.epub"
+    _write_epub(path, "<p>De kat zit.</p><p>Hij slaapt graag!</p>")
+    text = extract_epub_text(path)
+    assert "De kat zit." in text
+    assert "Hij slaapt graag!" in text
+
+
+def test_post_epub_lesson(client, tmp_path):
+    path = tmp_path / "demo.epub"
+    _write_epub(path, "<p>De kat zit.</p>")
+    with path.open("rb") as epub_file:
+        response = client.post(
+            "/api/lessons/text",
+            data={"title": "Epub Demo"},
+            files={"file": ("demo.epub", epub_file, "application/epub+zip")},
+        )
+    assert response.status_code == 200
+    lesson_id = response.json()["id"]
+    detail = client.get(f"/api/lessons/{lesson_id}")
+    assert detail.status_code == 200
+    assert detail.json()["source_type"] == "epub"
     assert detail.json()["status"] == "ready"
     assert len(detail.json()["segments"]) == 1

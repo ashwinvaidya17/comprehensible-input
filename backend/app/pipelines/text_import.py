@@ -2,8 +2,32 @@ from collections.abc import Callable
 from pathlib import Path
 import sqlite3
 
+import ebooklib
+from bs4 import BeautifulSoup
+from ebooklib import epub
+
 from app.sentences import split_sentences
 from app.tokenize import tokenize
+
+
+def extract_epub_text(path: str | Path) -> str:
+    book = epub.read_epub(str(path))
+    parts: list[str] = []
+    for item_id, _linear in book.spine:
+        if item_id == "nav":
+            continue
+        item = book.get_item_with_id(item_id)
+        if item is None or item.get_type() != ebooklib.ITEM_DOCUMENT:
+            continue
+        text = BeautifulSoup(item.get_content(), "html.parser").get_text(
+            separator=" ", strip=True
+        )
+        if text:
+            parts.append(text)
+    result = "\n\n".join(parts).strip()
+    if not result:
+        raise ValueError("empty epub")
+    return result
 
 TtsFn = Callable[[list[str], str], list[tuple[int, int]]]
 
