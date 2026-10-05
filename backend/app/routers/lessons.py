@@ -2,6 +2,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from pydantic import BaseModel
 
 from app.pipelines.text_import import import_text_lesson
+from app.pipelines.youtube_import import import_youtube_lesson
 
 router = APIRouter(prefix="/api/lessons", tags=["lessons"])
 
@@ -9,6 +10,10 @@ router = APIRouter(prefix="/api/lessons", tags=["lessons"])
 class TextLessonIn(BaseModel):
     title: str
     text: str
+
+
+class YouTubeLessonIn(BaseModel):
+    url: str
 
 
 def _run_import(request: Request, lesson_id: int, title: str, text: str) -> None:
@@ -30,6 +35,17 @@ def _run_import(request: Request, lesson_id: int, title: str, text: str) -> None
         conn.commit()
 
 
+def _run_youtube_import(request: Request, lesson_id: int, url: str) -> None:
+    import_youtube_lesson(
+        request.app.state.db,
+        request.app.state.media_dir,
+        url,
+        download_fn=request.app.state.youtube_download_fn,
+        transcribe_fn=request.app.state.youtube_transcribe_fn,
+        lesson_id=lesson_id,
+    )
+
+
 @router.post("/text")
 def post_text_lesson(
     body: TextLessonIn, request: Request, background_tasks: BackgroundTasks
@@ -44,6 +60,24 @@ def post_text_lesson(
         _run_import(request, lesson_id, body.title, body.text)
     else:
         background_tasks.add_task(_run_import, request, lesson_id, body.title, body.text)
+    return {"id": lesson_id}
+
+
+@router.post("/youtube")
+def post_youtube_lesson(
+    body: YouTubeLessonIn, request: Request, background_tasks: BackgroundTasks
+):
+    cursor = request.app.state.db.execute(
+        "INSERT INTO lessons(title, source_type, source_url, status, progress) "
+        "VALUES(?,?,?,?,?)",
+        (body.url, "youtube", body.url, "pending", 0),
+    )
+    request.app.state.db.commit()
+    lesson_id = cursor.lastrowid
+    if request.app.state.sync_jobs:
+        _run_youtube_import(request, lesson_id, body.url)
+    else:
+        background_tasks.add_task(_run_youtube_import, request, lesson_id, body.url)
     return {"id": lesson_id}
 
 
