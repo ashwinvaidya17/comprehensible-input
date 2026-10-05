@@ -1,6 +1,14 @@
 from fastapi import APIRouter, Request
+from pydantic import BaseModel
+
+from app.adapters.ollama import gloss_word
 from app.models import WordPatch, WordOut
 from app.db import upsert_word, get_word
+
+
+class WordLookup(BaseModel):
+    surface: str
+    context: str
 
 router = APIRouter(prefix="/api/words", tags=["words"])
 
@@ -18,12 +26,11 @@ def patch_word(key: str, body: WordPatch, request: Request):
 
 
 @router.post("/{key}/lookup", response_model=WordOut)
-def lookup_word(key: str, request: Request, surface: str = "", context: str = ""):
-    """Stub until Task 6: if no gloss, set a placeholder and status learning."""
+def lookup_word(key: str, body: WordLookup, request: Request):
     conn = request.app.state.db
     existing = get_word(conn, key)
     if existing and existing.get("gloss"):
         return WordOut(**existing)
-    gloss = f"(lookup pending) {surface or key}"
+    gloss = gloss_word(body.surface, body.context)
     upsert_word(conn, key, "learning", gloss=gloss)
     return WordOut(**get_word(conn, key))
