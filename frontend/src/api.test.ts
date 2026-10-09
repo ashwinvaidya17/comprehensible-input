@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { getLesson, listLessons, mediaUrl } from "./api.ts"
+import { getLesson, listLessons, mediaUrl, youtubeVideoId } from "./api.ts"
 
 test("API helpers request lessons and normalize absolute media paths", async () => {
   const originalFetch = globalThis.fetch
@@ -20,6 +20,9 @@ test("API helpers request lessons and normalize absolute media paths", async () 
     assert.equal(lesson.id, 7)
     assert.equal(mediaUrl("/tmp/media/lesson-7.wav"), "/media/lesson-7.wav")
     assert.equal(mediaUrl(null), null)
+    assert.equal(youtubeVideoId("https://youtu.be/YqYWc-1e5NY?si=abc"), "YqYWc-1e5NY")
+    assert.equal(youtubeVideoId("https://www.youtube.com/watch?v=YqYWc-1e5NY"), "YqYWc-1e5NY")
+    assert.equal(youtubeVideoId(null), null)
   } finally {
     globalThis.fetch = originalFetch
   }

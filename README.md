@@ -13,19 +13,20 @@ Local Dutch learning app: import YouTube, pasted text, or `.epub`, read with lin
 ## Install
 
 ```bash
-# Backend
+# Backend (uv manages the venv)
 cd backend
-pip install -e ".[dev,ml]"
+uv sync --extra dev --extra ml --extra tts
 
 # Frontend
 cd ../frontend
 npm install
 ```
 
-Download a Dutch Piper model (example):
+Dutch Piper voice model goes under `models/` (gitignored). Point the API at it when starting:
 
 ```bash
-# Set PIPER_MODEL to the .onnx path after download
+export PIPER_MODEL=$PWD/models/nl_NL-ronnie-medium.onnx   # from repo root
+# piper CLI comes from the tts extra (`uv run` puts it on PATH)
 ```
 
 Whisper models download automatically on first YouTube import (`small` model).
@@ -36,7 +37,7 @@ Terminal 1 — API:
 
 ```bash
 cd backend
-uvicorn app.main:app --reload --port 8000
+uv run uvicorn app.main:app --reload --port 8000
 ```
 
 Terminal 2 — UI:
@@ -66,12 +67,13 @@ export OLLAMA_MODEL=llama3.2
 
 ## Import API
 
-- `POST /api/lessons/text` — JSON `{"title","text"}` or multipart with `title` + `file` (`.epub`)
+- `POST /api/lessons/text` — JSON `{"title","text"}` or `{"url"}` (title from page), or multipart with `title` + `file` (`.epub`)
 - `POST /api/lessons/youtube` — JSON `{"url"}`
+- `DELETE /api/lessons/{id}` — remove lesson, segments, tokens, and media file
 
 ## Tests
 
 ```bash
-cd backend && pytest -v
+cd backend && uv run pytest -v
 cd ../frontend && npm test
 ```

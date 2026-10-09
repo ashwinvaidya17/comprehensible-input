@@ -3,11 +3,28 @@ from pathlib import Path
 import sqlite3
 
 import ebooklib
+import httpx
 from bs4 import BeautifulSoup
 from ebooklib import epub
 
 from app.sentences import split_sentences
 from app.tokenize import tokenize
+
+
+def fetch_url_text(url: str) -> tuple[str, str]:
+    # ponytail: whole-page text dump; article extractors if noise becomes a problem
+    response = httpx.get(url, follow_redirects=True, timeout=30.0)
+    response.raise_for_status()
+    soup = BeautifulSoup(response.text, "html.parser")
+    og = soup.find("meta", attrs={"property": "og:title"})
+    og_title = (og.get("content") or "").strip() if og else ""
+    page_title = (soup.title.get_text(strip=True) if soup.title else "") or og_title
+    for tag in soup(["script", "style", "noscript", "nav", "footer", "header", "title"]):
+        tag.decompose()
+    text = soup.get_text(separator=" ", strip=True)
+    if not text:
+        raise ValueError("empty page")
+    return page_title or url, text
 
 
 def extract_epub_text(path: str | Path) -> str:

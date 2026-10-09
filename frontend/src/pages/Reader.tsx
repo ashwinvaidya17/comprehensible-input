@@ -6,6 +6,7 @@ import {
   lookupWord,
   mediaUrl,
   patchWord,
+  youtubeVideoId,
   type Lesson,
   type Token,
   type Word,
@@ -44,10 +45,62 @@ function formatTime(seconds: number) {
     .padStart(2, "0")}`
 }
 
+type YtPlayer = {
+  destroy: () => void
+  playVideo: () => void
+  pauseVideo: () => void
+  seekTo: (seconds: number, allowSeekAhead: boolean) => void
+  getCurrentTime: () => number
+  getDuration: () => number
+  getPlayerState: () => number
+}
+
+declare global {
+  interface Window {
+    YT?: {
+      Player: new (
+        element: HTMLElement | string,
+        options: {
+          videoId: string
+          width?: string | number
+          height?: string | number
+          playerVars?: Record<string, number | string>
+          events?: {
+            onReady?: () => void
+            onStateChange?: (event: { data: number }) => void
+          }
+        },
+      ) => YtPlayer
+      PlayerState: { PLAYING: number; PAUSED: number; ENDED: number }
+    }
+    onYouTubeIframeAPIReady?: () => void
+  }
+}
+
+function loadYouTubeApi(): Promise<void> {
+  if (window.YT?.Player) return Promise.resolve()
+  return new Promise((resolve) => {
+    const prior = window.onYouTubeIframeAPIReady
+    window.onYouTubeIframeAPIReady = () => {
+      prior?.()
+      resolve()
+    }
+    if (!document.querySelector("script[src='https://www.youtube.com/iframe_api']")) {
+      const script = document.createElement("script")
+      script.src = "https://www.youtube.com/iframe_api"
+      document.head.appendChild(script)
+    }
+  })
+}
+
 export function Reader() {
   const audioRef = useRef<HTMLAudioElement>(null)
+  const ytHostRef = useRef<HTMLDivElement>(null)
+  const ytPlayerRef = useRef<YtPlayer | null>(null)
+  const lessonRef = useRef<Lesson | null>(null)
   const [lessonId, setLessonId] = useState<number | null>(idFromHash)
   const [lesson, setLesson] = useState<Lesson | null>(null)
+  lessonRef.current = lesson
   const [selectedWord, setSelectedWord] = useState<SelectedWord | null>(null)
   const [currentSegment, setCurrentSegment] = useState(0)
   const [currentTime, setCurrentTime] = useState(0)
@@ -55,6 +108,8 @@ export function Reader() {
   const [playing, setPlaying] = useState(false)
   const [loadingWord, setLoadingWord] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const videoId = youtubeVideoId(lesson?.source_url)
+  const isYouTube = lesson?.source_type === "youtube" && Boolean(videoId)
 
   useEffect(() => {
     const onHashChange = () => {
@@ -150,8 +205,9 @@ export function Reader() {
 
   function updatePlaybackTime(seconds: number) {
     setCurrentTime(seconds)
-    if (lesson) {
-      const index = lesson.segments.findIndex(
+    const current = lessonRef.current
+    if (current) {
+      const index = current.segments.findIndex(
         (segment) => seconds * 1000 >= segment.start_ms && seconds * 1000 < segment.end_ms,
       )
       if (index >= 0) setCurrentSegment(index)
@@ -159,14 +215,25 @@ export function Reader() {
   }
 
   function seek(seconds: number) {
-    if (audioRef.current) audioRef.current.currentTime = seconds
+    if (isYouTube && ytPlayerRef.current) {
+      ytPlayerRef.current.seekTo(seconds, true)
+    } else if (audioRef.current) {
+      audioRef.current.currentTime = seconds
+    }
     updatePlaybackTime(seconds)
   }
 
   async function togglePlayback() {
-    const audio = audioRef.current
-    if (!audio) return
     try {
+      if (isYouTube) {
+        const player = ytPlayerRef.current
+        if (!player) return
+        if (player.getPlayerState() === window.YT?.PlayerState.PLAYING) player.pauseVideo()
+        else player.playVideo()
+        return
+      }
+      const audio = audioRef.current
+      if (!audio) return
       if (audio.paused) await audio.play()
       else audio.pause()
     } catch {
@@ -174,9 +241,64 @@ export function Reader() {
     }
   }
 
+  useEffect(() => {
+    if (!isYouTube || !videoId || !ytHostRef.current) {
+      ytPlayerRef.current?.destroy()
+      ytPlayerRef.current = null
+      return
+    }
+
+    let cancelled = false
+    let poll: number | undefined
+
+    void loadYouTubeApi().then(() => {
+      if (cancelled || !ytHostRef.current || !window.YT) return
+      ytPlayerRef.current?.destroy()
+      const player = new window.YT.Player(ytHostRef.current, {
+        videoId,
+        width: "100%",
+        height: "100%",
+        playerVars: {
+          controls: 0,
+          modestbranding: 1,
+          rel: 0,
+          playsinline: 1,
+          enablejsapi: 1,
+        },
+        events: {
+          onReady: () => {
+            if (!cancelled) setDuration(player.getDuration() || 0)
+          },
+          onStateChange: (event) => {
+            if (cancelled || !window.YT) return
+            setPlaying(event.data === window.YT.PlayerState.PLAYING)
+            if (event.data === window.YT.PlayerState.ENDED) setPlaying(false)
+          },
+        },
+      })
+      ytPlayerRef.current = player
+      poll = window.setInterval(() => {
+        if (!ytPlayerRef.current) return
+        try {
+          updatePlaybackTime(ytPlayerRef.current.getCurrentTime())
+        } catch {
+          // player not ready yet
+        }
+      }, 250)
+    })
+
+    return () => {
+      cancelled = true
+      if (poll) window.clearInterval(poll)
+      ytPlayerRef.current?.destroy()
+      ytPlayerRef.current = null
+    }
+  }, [isYouTube, videoId, lessonId])
+
   const fallbackDuration = (lesson?.segments.at(-1)?.end_ms ?? 0) / 1000
   const playerDuration = duration || fallbackDuration
   const source = mediaUrl(lesson?.media_path ?? null)
+  const canPlay = isYouTube || Boolean(source)
 
   return (
     <div className="min-h-dvh bg-stone-50 text-stone-950">
@@ -201,26 +323,34 @@ export function Reader() {
       <main className="mx-auto grid max-w-[1500px] gap-4 p-4 pb-24 lg:grid-cols-[minmax(0,1fr)_340px]">
         <section className="min-w-0 space-y-4">
           <div className="relative aspect-video overflow-hidden rounded-2xl bg-stone-900 text-white shadow-sm">
-            <div className="absolute inset-0 bg-[radial-gradient(circle_at_70%_25%,rgba(56,189,248,0.25),transparent_35%),linear-gradient(135deg,#1c1917,#292524)]" />
-            <div className="absolute inset-0 grid place-items-center">
-              <button type="button" onClick={togglePlayback} disabled={!source} className="text-center disabled:cursor-default">
-                <span className="mx-auto mb-4 grid size-16 place-items-center rounded-full bg-white/15 backdrop-blur">
-                  {playing ? <Pause className="size-7 fill-white" /> : <Play className="ml-1 size-7 fill-white" />}
-                </span>
-                <p className="text-lg font-medium">{lesson?.title ?? "Kies of importeer een les"}</p>
-                {lesson && <p className="mt-1 text-sm text-white/60">{lesson.source_type === "youtube" ? "YouTube" : "Tekstles"}</p>}
-              </button>
-            </div>
-            {source && (
-              <audio
-                ref={audioRef}
-                src={source}
-                onPlay={() => setPlaying(true)}
-                onPause={() => setPlaying(false)}
-                onLoadedMetadata={(event) => setDuration(event.currentTarget.duration)}
-                onTimeUpdate={(event) => updatePlaybackTime(event.currentTarget.currentTime)}
-                onEnded={() => setPlaying(false)}
-              />
+            {isYouTube ? (
+              <div className="absolute inset-0 [&_iframe]:h-full [&_iframe]:w-full">
+                <div key={videoId} ref={ytHostRef} className="h-full w-full" />
+              </div>
+            ) : (
+              <>
+                <div className="absolute inset-0 bg-[radial-gradient(circle_at_70%_25%,rgba(56,189,248,0.25),transparent_35%),linear-gradient(135deg,#1c1917,#292524)]" />
+                <div className="absolute inset-0 grid place-items-center">
+                  <button type="button" onClick={togglePlayback} disabled={!canPlay} className="text-center disabled:cursor-default">
+                    <span className="mx-auto mb-4 grid size-16 place-items-center rounded-full bg-white/15 backdrop-blur">
+                      {playing ? <Pause className="size-7 fill-white" /> : <Play className="ml-1 size-7 fill-white" />}
+                    </span>
+                    <p className="text-lg font-medium">{lesson?.title ?? "Kies of importeer een les"}</p>
+                    {lesson && <p className="mt-1 text-sm text-white/60">Tekstles</p>}
+                  </button>
+                </div>
+                {source && (
+                  <audio
+                    ref={audioRef}
+                    src={source}
+                    onPlay={() => setPlaying(true)}
+                    onPause={() => setPlaying(false)}
+                    onLoadedMetadata={(event) => setDuration(event.currentTarget.duration)}
+                    onTimeUpdate={(event) => updatePlaybackTime(event.currentTarget.currentTime)}
+                    onEnded={() => setPlaying(false)}
+                  />
+                )}
+              </>
             )}
           </div>
 
@@ -325,7 +455,17 @@ export function Reader() {
           </section>
 
           <Separator />
-          <Library selectedId={lessonId} onSelect={selectLesson} />
+          <Library
+            selectedId={lessonId}
+            onSelect={selectLesson}
+            onDeleted={(id) => {
+              if (id === lessonId) {
+                window.location.hash = ""
+                setLessonId(null)
+                setLesson(null)
+              }
+            }}
+          />
         </aside>
       </main>
 
@@ -334,7 +474,7 @@ export function Reader() {
           <Button
             type="button"
             size="icon-lg"
-            disabled={!source}
+            disabled={!canPlay}
             aria-label={playing ? "Pauzeren" : "Afspelen"}
             onClick={togglePlayback}
             className="rounded-full"

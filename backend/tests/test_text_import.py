@@ -6,7 +6,7 @@ import pytest
 
 from app.db import get_connection, init_schema
 from app.main import stub_tts
-from app.pipelines.text_import import extract_epub_text, import_text_lesson
+from app.pipelines.text_import import extract_epub_text, fetch_url_text, import_text_lesson
 from app.sentences import split_sentences
 
 
@@ -28,6 +28,23 @@ def _write_epub(path: Path, html: str) -> None:
 def test_split_sentences():
     parts = split_sentences("De kat zit. Hij slaapt graag!")
     assert parts == ["De kat zit.", "Hij slaapt graag!"]
+
+
+def test_fetch_url_text(monkeypatch):
+    class FakeResponse:
+        text = (
+            "<html><head><title>Nieuws artikel</title></head>"
+            "<body><script>x</script><p>De kat zit.</p></body></html>"
+        )
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(
+        "app.pipelines.text_import.httpx.get",
+        lambda *args, **kwargs: FakeResponse(),
+    )
+    assert fetch_url_text("https://example.com") == ("Nieuws artikel", "De kat zit.")
 
 
 def fake_tts(texts, out_path):
@@ -87,6 +104,51 @@ def test_post_text_lesson(client):
     assert detail.status_code == 200
     assert detail.json()["status"] == "ready"
     assert len(detail.json()["segments"]) == 1
+
+
+def test_post_text_lesson_from_url(client, monkeypatch):
+    monkeypatch.setattr(
+        "app.routers.lessons.fetch_url_text",
+        lambda url: ("Titel van de site", "De hond rent. Hij speelt."),
+    )
+    response = client.post(
+        "/api/lessons/text",
+        json={"url": "https://example.com/artikel"},
+    )
+    assert response.status_code == 200
+    lesson_id = response.json()["id"]
+    detail = client.get(f"/api/lessons/{lesson_id}").json()
+    assert detail["status"] == "ready"
+    assert detail["title"] == "Titel van de site"
+    assert detail["source_url"] == "https://example.com/artikel"
+    assert len(detail["segments"]) == 2
+
+
+def test_delete_lesson(client, tmp_path):
+    response = client.post(
+        "/api/lessons/text", json={"title": "Weg", "text": "De kat zit."}
+    )
+    lesson_id = response.json()["id"]
+    media = Path(client.app.state.media_dir) / f"lesson-{lesson_id}.wav"
+    assert media.exists()
+
+    deleted = client.delete(f"/api/lessons/{lesson_id}")
+    assert deleted.status_code == 200
+    assert client.get(f"/api/lessons/{lesson_id}").status_code == 404
+    assert not media.exists()
+
+
+def test_patch_lesson_completed(client):
+    response = client.post(
+        "/api/lessons/text", json={"title": "Klaar", "text": "De kat zit."}
+    )
+    lesson_id = response.json()["id"]
+    assert client.get(f"/api/lessons/{lesson_id}").json()["completed"] is False
+
+    patched = client.patch(f"/api/lessons/{lesson_id}", json={"completed": True})
+    assert patched.status_code == 200
+    assert patched.json()["completed"] is True
+    assert client.get(f"/api/lessons/{lesson_id}").json()["completed"] is True
 
 
 def test_post_text_lesson_rejects_malformed_json(client):

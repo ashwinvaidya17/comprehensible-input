@@ -32,6 +32,7 @@ export type LessonSummary = {
   progress: number
   error: string | null
   media_path: string | null
+  completed: boolean
   created_at: string
 }
 
@@ -73,16 +74,27 @@ export const getLesson = (id: number) => request<Lesson>(`/lessons/${id}`)
 export const getLessonStatus = (id: number) =>
   request<LessonStatus>(`/lessons/${id}/status`)
 
-export const importTextLesson = (title: string, text: string) =>
+export const importTextLesson = (
+  body: { title: string; text: string } | { title?: string; url: string },
+) =>
   request<{ id: number }>("/lessons/text", {
     method: "POST",
-    body: JSON.stringify({ title, text }),
+    body: JSON.stringify(body),
   })
 
 export const importYouTubeLesson = (url: string) =>
   request<{ id: number }>("/lessons/youtube", {
     method: "POST",
     body: JSON.stringify({ url }),
+  })
+
+export const deleteLesson = (id: number) =>
+  request<{ ok: boolean }>(`/lessons/${id}`, { method: "DELETE" })
+
+export const patchLesson = (id: number, patch: { completed: boolean }) =>
+  request<LessonSummary>(`/lessons/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
   })
 
 export const patchWord = (
@@ -103,4 +115,20 @@ export const lookupWord = (key: string, surface: string, context: string) =>
 export function mediaUrl(path: string | null): string | null {
   if (!path) return null
   return `/media/${path.split(/[/\\]/).at(-1)}`
+}
+
+export function youtubeVideoId(url: string | null | undefined): string | null {
+  if (!url) return null
+  try {
+    const parsed = new URL(url)
+    if (parsed.hostname === "youtu.be") {
+      return parsed.pathname.split("/").filter(Boolean)[0] ?? null
+    }
+    if (parsed.hostname.endsWith("youtube.com")) {
+      return parsed.searchParams.get("v")
+    }
+  } catch {
+    return null
+  }
+  return null
 }

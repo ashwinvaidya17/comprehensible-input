@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS lessons (
   progress INTEGER NOT NULL DEFAULT 0,
   error TEXT,
   media_path TEXT,
+  completed INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS segments (
@@ -48,6 +49,11 @@ def get_connection(db_path: str) -> sqlite3.Connection:
 
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(lessons)")}
+    if "completed" not in cols:
+        conn.execute(
+            "ALTER TABLE lessons ADD COLUMN completed INTEGER NOT NULL DEFAULT 0"
+        )
     conn.commit()
 
 

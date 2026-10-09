@@ -7,11 +7,11 @@ from app.pipelines.youtube_import import import_youtube_lesson
 URL = "https://youtu.be/dQw4w9WgXcQ"
 
 
-def fake_download(url: str, out_dir: str) -> Path:
+def fake_download(url: str, out_dir: str) -> tuple[Path, str]:
     assert url == URL
     path = Path(out_dir) / "audio.wav"
     path.write_bytes(b"RIFF")
-    return path
+    return path, "Never Gonna Give You Up"
 
 
 def fake_transcribe(path: str, language: str = "nl") -> list[dict]:
@@ -38,11 +38,12 @@ def test_youtube_import(tmp_path):
     )
 
     lesson = conn.execute(
-        "SELECT source_type, source_url, status, progress, media_path "
+        "SELECT title, source_type, source_url, status, progress, media_path "
         "FROM lessons WHERE id=?",
         (lesson_id,),
     ).fetchone()
     assert dict(lesson) == {
+        "title": "Never Gonna Give You Up",
         "source_type": "youtube",
         "source_url": URL,
         "status": "ready",
@@ -72,7 +73,7 @@ def test_youtube_import_records_error(tmp_path):
     media = tmp_path / "media"
     media.mkdir()
 
-    def fail_download(url: str, out_dir: str) -> Path:
+    def fail_download(url: str, out_dir: str) -> tuple[Path, str]:
         raise RuntimeError("download failed")
 
     lesson_id = import_youtube_lesson(
@@ -99,5 +100,7 @@ def test_post_youtube_lesson(client):
     lesson_id = response.json()["id"]
     detail = client.get(f"/api/lessons/{lesson_id}")
     assert detail.status_code == 200
-    assert detail.json()["status"] == "ready"
-    assert len(detail.json()["segments"]) == 2
+    body = detail.json()
+    assert body["status"] == "ready"
+    assert body["title"] == "Never Gonna Give You Up"
+    assert len(body["segments"]) == 2

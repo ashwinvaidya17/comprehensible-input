@@ -13,7 +13,14 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
-ml = ["faster-whisper>=1.1", "yt-dlp>=2024.1"]
+ml = [
+    "av>=11,<19",
+    "faster-whisper>=1.1",
+ "yt-dlp>=2024.1",
+]
+tts = [
+    "piper-tts>=1.8.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

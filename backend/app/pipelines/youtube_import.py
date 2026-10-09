@@ -4,7 +4,7 @@ import sqlite3
 
 from app.tokenize import tokenize
 
-DownloadFn = Callable[[str, str], Path]
+DownloadFn = Callable[[str, str], tuple[Path, str]]
 TranscribeFn = Callable[[str, str], list[dict]]
 
 
@@ -32,10 +32,10 @@ def import_youtube_lesson(
     conn.commit()
 
     try:
-        audio_path = download_fn(url, media_dir)
+        audio_path, title = download_fn(url, media_dir)
         conn.execute(
-            "UPDATE lessons SET media_path=?, progress=? WHERE id=?",
-            (str(audio_path), 50, lesson_id),
+            "UPDATE lessons SET title=?, media_path=?, progress=? WHERE id=?",
+            (title, str(audio_path), 50, lesson_id),
         )
         conn.commit()
 

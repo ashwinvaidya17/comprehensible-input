@@ -1,11 +1,13 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
-import { LoaderCircle } from "lucide-react"
+import { Check, LoaderCircle, RotateCcw, Trash2 } from "lucide-react"
 
 import {
+  deleteLesson,
   getLessonStatus,
   importTextLesson,
   importYouTubeLesson,
   listLessons,
+  patchLesson,
   type LessonSummary,
 } from "@/api"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -14,15 +16,20 @@ import { cn } from "@/lib/utils"
 type LibraryProps = {
   selectedId: number | null
   onSelect: (id: number) => void
+  onDeleted?: (id: number) => void
 }
+
+type LessonTab = "open" | "completed"
 
 const sourceLabel = { text: "Tekst", epub: "E-book", youtube: "YouTube" } as const
 
-export function Library({ selectedId, onSelect }: LibraryProps) {
+export function Library({ selectedId, onSelect, onDeleted }: LibraryProps) {
   const [lessons, setLessons] = useState<LessonSummary[]>([])
+  const [tab, setTab] = useState<LessonTab>("open")
   const [youtubeUrl, setYoutubeUrl] = useState("")
   const [title, setTitle] = useState("")
   const [text, setText] = useState("")
+  const [textUrl, setTextUrl] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [navigateWhenReady, setNavigateWhenReady] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -34,7 +41,9 @@ export function Library({ selectedId, onSelect }: LibraryProps) {
       setLessons(next)
       setError(null)
       if (!didInitialLoad.current && selectedId === null) {
-        const firstReady = next.find((lesson) => lesson.status === "ready")
+        const firstReady = next.find(
+          (lesson) => lesson.status === "ready" && !lesson.completed,
+        )
         if (firstReady) onSelect(firstReady.id)
       }
       didInitialLoad.current = true
@@ -139,12 +148,26 @@ export function Library({ selectedId, onSelect }: LibraryProps) {
 
   async function submitText(event: FormEvent) {
     event.preventDefault()
+    const url = textUrl.trim()
+    if (!url && !text.trim()) {
+      setError("Plak tekst of vul een URL in")
+      return
+    }
+    if (!url && !title.trim()) {
+      setError("Titel is verplicht bij geplakte tekst")
+      return
+    }
     setSubmitting(true)
     setError(null)
     try {
-      const { id } = await importTextLesson(title, text)
+      const { id } = await importTextLesson(
+        url
+          ? { url, ...(title.trim() ? { title: title.trim() } : {}) }
+          : { title: title.trim(), text },
+      )
       setTitle("")
       setText("")
+      setTextUrl("")
       setNavigateWhenReady(id)
       await loadLessons()
     } catch (submitError) {
@@ -154,37 +177,114 @@ export function Library({ selectedId, onSelect }: LibraryProps) {
     }
   }
 
+  async function removeLesson(id: number) {
+    setError(null)
+    try {
+      await deleteLesson(id)
+      setLessons((prev) => prev.filter((lesson) => lesson.id !== id))
+      onDeleted?.(id)
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : "Verwijderen mislukt")
+    }
+  }
+
+  async function toggleCompleted(lesson: LessonSummary) {
+    setError(null)
+    try {
+      const updated = await patchLesson(lesson.id, { completed: !lesson.completed })
+      setLessons((prev) =>
+        prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+      )
+    } catch (patchError) {
+      setError(patchError instanceof Error ? patchError.message : "Bijwerken mislukt")
+    }
+  }
+
+  const visibleLessons = lessons.filter((lesson) =>
+    tab === "completed" ? lesson.completed : !lesson.completed,
+  )
+  const openCount = lessons.filter((lesson) => !lesson.completed).length
+  const completedCount = lessons.filter((lesson) => lesson.completed).length
+
   return (
     <section className="flex min-h-0 flex-1 flex-col">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="text-sm font-semibold">Lessen</h2>
-        <span className="text-xs text-muted-foreground">{lessons.length}</span>
+        <span className="text-xs text-muted-foreground">{visibleLessons.length}</span>
+      </div>
+      <div className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-stone-100 p-1">
+        {(
+          [
+            { id: "open", label: "Open", count: openCount },
+            { id: "completed", label: "Voltooid", count: completedCount },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setTab(item.id)}
+            className={cn(
+              "rounded-md px-2 py-1.5 text-xs font-medium transition-colors",
+              tab === item.id ? "bg-white text-stone-950 shadow-sm" : "text-muted-foreground",
+            )}
+          >
+            {item.label} ({item.count})
+          </button>
+        ))}
       </div>
       <ScrollArea className="min-h-36 flex-1 pr-3">
         <div className="space-y-2">
-          {lessons.map((lesson) => (
-            <button
+          {visibleLessons.map((lesson) => (
+            <div
               key={lesson.id}
-              type="button"
-              disabled={lesson.status !== "ready"}
-              onClick={() => onSelect(lesson.id)}
               className={cn(
-                "w-full rounded-xl border p-3 text-left transition-colors enabled:hover:bg-muted disabled:cursor-default disabled:opacity-70",
+                "flex items-stretch gap-1 rounded-xl border transition-colors",
                 lesson.id === selectedId && "border-sky-200 bg-sky-50",
               )}
             >
-              <span className="block text-sm font-medium leading-snug">{lesson.title}</span>
-              <span className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
-                {(lesson.status === "pending" || lesson.status === "processing") && (
-                  <LoaderCircle className="size-3 animate-spin" />
-                )}
-                {sourceLabel[lesson.source_type]}
-                {lesson.status !== "ready" && ` · ${lesson.status} ${lesson.progress}%`}
-              </span>
-            </button>
+              <button
+                type="button"
+                disabled={lesson.status !== "ready"}
+                onClick={() => onSelect(lesson.id)}
+                className="min-w-0 flex-1 p-3 text-left enabled:hover:bg-muted/60 disabled:cursor-default disabled:opacity-70"
+              >
+                <span className="block text-sm font-medium leading-snug">{lesson.title}</span>
+                <span className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+                  {(lesson.status === "pending" || lesson.status === "processing") && (
+                    <LoaderCircle className="size-3 animate-spin" />
+                  )}
+                  {sourceLabel[lesson.source_type]}
+                  {lesson.status !== "ready" && ` · ${lesson.status} ${lesson.progress}%`}
+                </span>
+              </button>
+              {lesson.status === "ready" && (
+                <button
+                  type="button"
+                  aria-label={
+                    lesson.completed
+                      ? `Zet ${lesson.title} terug naar open`
+                      : `Markeer ${lesson.title} als voltooid`
+                  }
+                  onClick={() => void toggleCompleted(lesson)}
+                  className="shrink-0 px-2 text-muted-foreground hover:text-emerald-700"
+                >
+                  {lesson.completed ? <RotateCcw className="size-3.5" /> : <Check className="size-3.5" />}
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label={`Verwijder ${lesson.title}`}
+                onClick={() => void removeLesson(lesson.id)}
+                className="shrink-0 px-2.5 text-muted-foreground hover:text-red-600"
+              >
+                <Trash2 className="size-3.5" />
+              </button>
+            </div>
           ))}
-          {lessons.length === 0 && (
-            <p className="py-5 text-center text-xs text-muted-foreground">Nog geen lessen</p>
+          {visibleLessons.length === 0 && (
+            <p className="py-5 text-center text-xs text-muted-foreground">
+              {tab === "completed" ? "Nog geen voltooide lessen" : "Nog geen lessen"}
+            </p>
           )}
         </div>
       </ScrollArea>
@@ -210,14 +310,19 @@ export function Library({ selectedId, onSelect }: LibraryProps) {
           </form>
           <form className="space-y-2" onSubmit={submitText}>
             <input
-              required
+              type="url"
+              value={textUrl}
+              onChange={(event) => setTextUrl(event.target.value)}
+              placeholder="Artikel-URL…"
+              className="w-full rounded-md border bg-white px-2 py-1.5 text-sm"
+            />
+            <input
               value={title}
               onChange={(event) => setTitle(event.target.value)}
-              placeholder="Titel"
+              placeholder={textUrl.trim() ? "Titel (optioneel, anders van site)" : "Titel"}
               className="w-full rounded-md border bg-white px-2 py-1.5 text-sm"
             />
             <textarea
-              required
               value={text}
               onChange={(event) => setText(event.target.value)}
               placeholder="Plak Nederlandse tekst…"
