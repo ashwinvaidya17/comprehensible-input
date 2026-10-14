@@ -1,5 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
-import { Check, LoaderCircle, RotateCcw, Trash2 } from "lucide-react"
+import { Check, ExternalLink, LoaderCircle, RotateCcw, Trash2 } from "lucide-react"
 
 import {
   deleteLesson,
@@ -257,6 +257,19 @@ export function Library({ selectedId, onSelect, onDeleted }: LibraryProps) {
                   {lesson.status !== "ready" && ` · ${lesson.status} ${lesson.progress}%`}
                 </span>
               </button>
+              {lesson.source_url && (
+                <a
+                  href={lesson.source_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`Open bron van ${lesson.title}`}
+                  title="Open originele bron"
+                  onClick={(event) => event.stopPropagation()}
+                  className="grid shrink-0 place-items-center px-2 text-muted-foreground hover:text-sky-700"
+                >
+                  <ExternalLink className="size-3.5" />
+                </a>
+              )}
               {lesson.status === "ready" && (
                 <button
                   type="button"

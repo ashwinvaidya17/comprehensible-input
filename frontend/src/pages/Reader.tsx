@@ -129,13 +129,15 @@ export function Reader() {
   useEffect(() => {
     if (lessonId === null) return
     let cancelled = false
+    setLesson(null)
+    setSelectedWord(null)
+    setCurrentSegment(0)
+    setCurrentTime(0)
+    setPlaying(false)
     getLesson(lessonId)
       .then((nextLesson) => {
         if (cancelled) return
         setLesson(nextLesson)
-        setSelectedWord(null)
-        setCurrentSegment(0)
-        setCurrentTime(0)
         setDuration((nextLesson.segments.at(-1)?.end_ms ?? 0) / 1000)
       })
       .catch((loadError) => {
@@ -243,18 +245,34 @@ export function Reader() {
 
   useEffect(() => {
     if (!isYouTube || !videoId || !ytHostRef.current) {
-      ytPlayerRef.current?.destroy()
+      try {
+        ytPlayerRef.current?.destroy()
+      } catch {
+        // already torn down
+      }
       ytPlayerRef.current = null
+      if (ytHostRef.current) ytHostRef.current.replaceChildren()
       return
     }
 
+    const host = ytHostRef.current
     let cancelled = false
     let poll: number | undefined
 
     void loadYouTubeApi().then(() => {
-      if (cancelled || !ytHostRef.current || !window.YT) return
-      ytPlayerRef.current?.destroy()
-      const player = new window.YT.Player(ytHostRef.current, {
+      if (cancelled || !window.YT) return
+      try {
+        ytPlayerRef.current?.destroy()
+      } catch {
+        // already torn down
+      }
+      // YT.Player replaces its target node; keep that off React's tree.
+      host.replaceChildren()
+      const mount = document.createElement("div")
+      mount.style.width = "100%"
+      mount.style.height = "100%"
+      host.appendChild(mount)
+      const player = new window.YT.Player(mount, {
         videoId,
         width: "100%",
         height: "100%",
@@ -280,7 +298,8 @@ export function Reader() {
       poll = window.setInterval(() => {
         if (!ytPlayerRef.current) return
         try {
-          updatePlaybackTime(ytPlayerRef.current.getCurrentTime())
+          const seconds = ytPlayerRef.current.getCurrentTime()
+          if (Number.isFinite(seconds)) updatePlaybackTime(seconds)
         } catch {
           // player not ready yet
         }
@@ -290,8 +309,13 @@ export function Reader() {
     return () => {
       cancelled = true
       if (poll) window.clearInterval(poll)
-      ytPlayerRef.current?.destroy()
+      try {
+        ytPlayerRef.current?.destroy()
+      } catch {
+        // already torn down
+      }
       ytPlayerRef.current = null
+      host.replaceChildren()
     }
   }, [isYouTube, videoId, lessonId])
 
@@ -324,9 +348,10 @@ export function Reader() {
         <section className="min-w-0 space-y-4">
           <div className="relative aspect-video overflow-hidden rounded-2xl bg-stone-900 text-white shadow-sm">
             {isYouTube ? (
-              <div className="absolute inset-0 [&_iframe]:h-full [&_iframe]:w-full">
-                <div key={videoId} ref={ytHostRef} className="h-full w-full" />
-              </div>
+              <div
+                ref={ytHostRef}
+                className="absolute inset-0 [&_iframe]:h-full [&_iframe]:w-full"
+              />
             ) : (
               <>
                 <div className="absolute inset-0 bg-[radial-gradient(circle_at_70%_25%,rgba(56,189,248,0.25),transparent_35%),linear-gradient(135deg,#1c1917,#292524)]" />

@@ -12,6 +12,8 @@ def _wav_duration_ms(path: str) -> int:
 
 
 def _run_piper(text: str, out_wav: str, piper_bin: str, model_path: str) -> None:
+    if not text.strip() or not any(c.isalpha() for c in text):
+        raise ValueError(f"piper needs speakable text, got {text!r}")
     subprocess.run(
         [piper_bin, "--model", model_path, "--output_file", out_wav],
         input=text.encode("utf-8"),

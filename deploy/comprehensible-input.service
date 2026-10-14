@@ -1,0 +1,31 @@
+# systemd unit for Raspberry Pi / lang.ashwinvaidya.com
+#
+# 1. Edit User, WorkingDirectory, EnvironmentFile, and ExecStart paths below.
+# 2. Build the UI once:  cd frontend && npm ci && npm run build
+# 3. Install:
+#      sudo cp deploy/comprehensible-input.service /etc/systemd/system/
+#      sudo systemctl daemon-reload
+#      sudo systemctl enable --now comprehensible-input
+# 4. Cloudflare Tunnel: hostname lang.ashwinvaidya.com → http://127.0.0.1:8001
+
+[Unit]
+Description=Comprehensible Input (Dutch learning app)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+WorkingDirectory=/home/pi/comprehensible_input/backend
+EnvironmentFile=-/home/pi/comprehensible_input/.env
+# Prefer the venv uvicorn from `uv sync` (no --reload in production).
+ExecStart=/home/pi/comprehensible_input/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8001
+Restart=on-failure
+RestartSec=5
+
+# Soft limits so a runaway Whisper/import job is less likely to lock the Pi.
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
