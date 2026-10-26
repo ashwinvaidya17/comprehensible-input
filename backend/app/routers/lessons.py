@@ -6,7 +6,12 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from pydantic import BaseModel, ValidationError
 
 from app.db import get_connection
-from app.pipelines.text_import import extract_epub_text, fetch_url_text, import_text_lesson
+from app.pipelines.text_import import (
+    extract_epub_book,
+    fetch_url_text,
+    import_epub_lesson,
+    import_text_lesson,
+)
 from app.pipelines.youtube_import import import_youtube_lesson
 
 router = APIRouter(prefix="/api/lessons", tags=["lessons"])
@@ -59,6 +64,30 @@ def _run_import(request: Request, lesson_id: int, title: str, text: str) -> None
         conn.close()
 
 
+def _run_epub_import(
+    request: Request, lesson_id: int, epub_path: str, title_override: str | None
+) -> None:
+    conn = get_connection(request.app.state.db_path)
+    try:
+        import_epub_lesson(
+            conn,
+            request.app.state.media_dir,
+            epub_path,
+            request.app.state.tts_fn,
+            lesson_id=lesson_id,
+            title_override=title_override,
+        )
+    except Exception as exc:
+        conn.execute(
+            "UPDATE lessons SET status=?, error=? WHERE id=?",
+            ("error", str(exc), lesson_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+        Path(epub_path).unlink(missing_ok=True)
+
+
 def _run_youtube_import(request: Request, lesson_id: int, url: str) -> None:
     conn = get_connection(request.app.state.db_path)
     try:
@@ -84,8 +113,7 @@ async def post_text_lesson(request: Request, background_tasks: BackgroundTasks):
         form = await request.form()
         title_val = form.get("title")
         title = title_val if isinstance(title_val, str) else str(title_val or "")
-        if not title.strip():
-            raise HTTPException(status_code=422, detail="title required")
+        title = title.strip()
 
         upload = form.get("file")
         text_val = form.get("text")
@@ -93,21 +121,39 @@ async def post_text_lesson(request: Request, background_tasks: BackgroundTasks):
 
         if upload is not None and hasattr(upload, "read"):
             data = await upload.read()
-            suffix = Path(getattr(upload, "filename", "") or "book.epub").suffix or ".epub"
+            filename = getattr(upload, "filename", "") or "book.epub"
+            suffix = Path(filename).suffix or ".epub"
             tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+            tmp.write(data)
+            tmp.close()
             try:
-                tmp.write(data)
-                tmp.close()
-                try:
-                    text = extract_epub_text(tmp.name)
-                except Exception as exc:
-                    raise HTTPException(
-                        status_code=400, detail="could not read epub"
-                    ) from exc
-            finally:
+                with tempfile.TemporaryDirectory(prefix="epub-validate-") as validate_dir:
+                    extract_epub_book(tmp.name, validate_dir)
+            except Exception as exc:
                 Path(tmp.name).unlink(missing_ok=True)
-            source_type = "epub"
-        elif not text:
+                raise HTTPException(
+                    status_code=400, detail="could not read epub"
+                ) from exc
+            # Placeholder title until import reads dc:title (unless user overrode).
+            placeholder = title or Path(filename).stem or "E-book"
+            cursor = request.app.state.db.execute(
+                "INSERT INTO lessons(title, source_type, source_url, status, progress) "
+                "VALUES(?,?,?,?,?)",
+                (placeholder, "epub", None, "pending", 0),
+            )
+            request.app.state.db.commit()
+            lesson_id = cursor.lastrowid
+            override = title or None
+            if request.app.state.sync_jobs:
+                _run_epub_import(request, lesson_id, tmp.name, override)
+            else:
+                background_tasks.add_task(
+                    _run_epub_import, request, lesson_id, tmp.name, override
+                )
+            return {"id": lesson_id}
+        if not title:
+            raise HTTPException(status_code=422, detail="title required")
+        if not text:
             raise HTTPException(status_code=422, detail="text or file required")
     else:
         try:
@@ -174,31 +220,58 @@ def list_lessons(request: Request):
 
 @router.get("/{lesson_id}")
 def get_lesson(lesson_id: int, request: Request):
-    lesson = request.app.state.db.execute(
-        f"SELECT {_LESSON_COLS} FROM lessons WHERE id=?",
-        (lesson_id,),
-    ).fetchone()
-    if lesson is None:
-        raise HTTPException(status_code=404, detail="lesson not found")
+    # Own connection: shared app.state.db is not safe across FastAPI's threadpool,
+    # and long N+1 token loops made that race easy to hit on big EPUB lessons.
+    conn = get_connection(request.app.state.db_path)
+    try:
+        lesson = conn.execute(
+            f"SELECT {_LESSON_COLS} FROM lessons WHERE id=?",
+            (lesson_id,),
+        ).fetchone()
+        if lesson is None:
+            raise HTTPException(status_code=404, detail="lesson not found")
 
-    segments = request.app.state.db.execute(
-        "SELECT id, idx, start_ms, end_ms, text FROM segments "
-        "WHERE lesson_id=? ORDER BY idx",
-        (lesson_id,),
-    ).fetchall()
-    result = _lesson_dict(lesson)
-    result["segments"] = []
-    for segment in segments:
-        segment_result = dict(segment)
-        tokens = request.app.state.db.execute(
-            "SELECT t.idx, t.surface, t.key, COALESCE(w.status, 'unknown') AS status, "
-            "w.gloss, w.note FROM tokens t LEFT JOIN words w ON w.key=t.key "
-            "WHERE t.segment_id=? ORDER BY t.idx",
-            (segment["id"],),
+        segments = conn.execute(
+            "SELECT id, idx, start_ms, end_ms, text, chapter_id FROM segments "
+            "WHERE lesson_id=? ORDER BY idx",
+            (lesson_id,),
         ).fetchall()
-        segment_result["tokens"] = [dict(token) for token in tokens]
-        result["segments"].append(segment_result)
-    return result
+        token_rows = conn.execute(
+            "SELECT t.segment_id, t.idx, t.surface, t.key, "
+            "COALESCE(w.status, 'unknown') AS status, w.gloss, w.note "
+            "FROM tokens t "
+            "JOIN segments s ON s.id=t.segment_id "
+            "LEFT JOIN words w ON w.key=t.key "
+            "WHERE s.lesson_id=? "
+            "ORDER BY t.segment_id, t.idx",
+            (lesson_id,),
+        ).fetchall()
+        tokens_by_segment: dict[int, list[dict]] = {}
+        for row in token_rows:
+            tokens_by_segment.setdefault(row["segment_id"], []).append(
+                {
+                    "idx": row["idx"],
+                    "surface": row["surface"],
+                    "key": row["key"],
+                    "status": row["status"],
+                    "gloss": row["gloss"],
+                    "note": row["note"],
+                }
+            )
+
+        result = _lesson_dict(lesson)
+        result["segments"] = [
+            {**dict(segment), "tokens": tokens_by_segment.get(segment["id"], [])}
+            for segment in segments
+        ]
+        chapters = conn.execute(
+            "SELECT id, idx, title, html FROM chapters WHERE lesson_id=? ORDER BY idx",
+            (lesson_id,),
+        ).fetchall()
+        result["chapters"] = [dict(ch) for ch in chapters]
+        return result
+    finally:
+        conn.close()
 
 
 @router.patch("/{lesson_id}")
@@ -245,6 +318,7 @@ def delete_lesson(lesson_id: int, request: Request):
         (lesson_id,),
     )
     db.execute("DELETE FROM segments WHERE lesson_id=?", (lesson_id,))
+    db.execute("DELETE FROM chapters WHERE lesson_id=?", (lesson_id,))
     db.execute("DELETE FROM lessons WHERE id=?", (lesson_id,))
     db.commit()
 
@@ -252,4 +326,9 @@ def delete_lesson(lesson_id: int, request: Request):
     if media_path:
         Path(media_path).unlink(missing_ok=True)
     Path(request.app.state.media_dir, f"lesson-{lesson_id}.wav").unlink(missing_ok=True)
+    lesson_media = Path(request.app.state.media_dir) / "lessons" / str(lesson_id)
+    if lesson_media.exists():
+        for f in lesson_media.glob("*"):
+            f.unlink(missing_ok=True)
+        lesson_media.rmdir()
     return {"ok": True}

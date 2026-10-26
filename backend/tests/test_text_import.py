@@ -203,13 +203,30 @@ def test_post_epub_lesson(client, tmp_path):
     with path.open("rb") as epub_file:
         response = client.post(
             "/api/lessons/text",
-            data={"title": "Epub Demo"},
+            data={"title": ""},
             files={"file": ("demo.epub", epub_file, "application/epub+zip")},
         )
     assert response.status_code == 200
     lesson_id = response.json()["id"]
     detail = client.get(f"/api/lessons/{lesson_id}")
     assert detail.status_code == 200
-    assert detail.json()["source_type"] == "epub"
-    assert detail.json()["status"] == "ready"
-    assert len(detail.json()["segments"]) == 1
+    body = detail.json()
+    assert body["source_type"] == "epub"
+    assert body["status"] == "ready"
+    assert body["title"] == "Test"
+    assert len(body["segments"]) == 1
+    assert len(body["chapters"]) >= 1
+    assert "De kat zit" in body["chapters"][0]["html"]
+
+
+def test_get_lesson_attaches_tokens_for_all_segments(client):
+    response = client.post(
+        "/api/lessons/text",
+        json={"title": "Meer", "text": "De kat zit. Hij slaapt."},
+    )
+    lesson_id = response.json()["id"]
+    body = client.get(f"/api/lessons/{lesson_id}").json()
+    assert len(body["segments"]) == 2
+    assert [t["surface"] for t in body["segments"][0]["tokens"]] == ["De", "kat", "zit"]
+    assert [t["surface"] for t in body["segments"][1]["tokens"]] == ["Hij", "slaapt"]
+    assert body["segments"][0]["tokens"][0]["status"] == "unknown"

@@ -4,6 +4,7 @@ import { Check, ExternalLink, LoaderCircle, RotateCcw, Trash2 } from "lucide-rea
 import {
   deleteLesson,
   getLessonStatus,
+  importEpubLesson,
   importTextLesson,
   importYouTubeLesson,
   listLessons,
@@ -30,6 +31,8 @@ export function Library({ selectedId, onSelect, onDeleted }: LibraryProps) {
   const [title, setTitle] = useState("")
   const [text, setText] = useState("")
   const [textUrl, setTextUrl] = useState("")
+  const [epubTitle, setEpubTitle] = useState("")
+  const [epubFile, setEpubFile] = useState<File | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [navigateWhenReady, setNavigateWhenReady] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -168,6 +171,28 @@ export function Library({ selectedId, onSelect, onDeleted }: LibraryProps) {
       setTitle("")
       setText("")
       setTextUrl("")
+      setNavigateWhenReady(id)
+      await loadLessons()
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : "Importeren mislukt")
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function submitEpub(event: FormEvent) {
+    event.preventDefault()
+    if (!epubFile) {
+      setError("Kies een .epub-bestand")
+      return
+    }
+    // Empty title → backend uses EPUB dc:title metadata.
+    setSubmitting(true)
+    setError(null)
+    try {
+      const { id } = await importEpubLesson(epubTitle.trim(), epubFile)
+      setEpubTitle("")
+      setEpubFile(null)
       setNavigateWhenReady(id)
       await loadLessons()
     } catch (submitError) {
@@ -346,6 +371,28 @@ export function Library({ selectedId, onSelect, onDeleted }: LibraryProps) {
               className="w-full rounded-md bg-stone-950 py-1.5 text-xs font-medium text-white disabled:opacity-50"
             >
               Maak tekstles
+            </button>
+          </form>
+          <form className="space-y-2" onSubmit={submitEpub}>
+            <input
+              value={epubTitle}
+              onChange={(event) => setEpubTitle(event.target.value)}
+              placeholder="Titel (optioneel, anders uit e-book)"
+              className="w-full rounded-md border bg-white px-2 py-1.5 text-sm"
+            />
+            <input
+              key={epubFile ? epubFile.name + epubFile.size : "epub-empty"}
+              required
+              type="file"
+              accept=".epub,application/epub+zip"
+              onChange={(event) => setEpubFile(event.target.files?.[0] ?? null)}
+              className="w-full text-xs file:mr-2 file:rounded-md file:border-0 file:bg-stone-200 file:px-2 file:py-1.5 file:text-xs"
+            />
+            <button
+              disabled={submitting || !epubFile}
+              className="w-full rounded-md bg-stone-950 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+            >
+              Importeer e-book
             </button>
           </form>
         </div>

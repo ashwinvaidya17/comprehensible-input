@@ -9,13 +9,14 @@
 - Always use `uv` (not pip) to create and manage the backend Python environment.
 - Plans to host on a Raspberry Pi at `lang.ashwinvaidya.com` via Cloudflare Tunnel; open to lighter gloss backends there (Gemini remote API or dictionary) instead of on-device LLM.
 - Wants lesson UI to link out to the original source URL when available.
+- For EPUB (and other non-video) lessons: rich chapter HTML reader with images + click-to-gloss + full listen-along TTS; no empty top video stage (bottom transport only); chapter sidebar one chapter at a time; title from EPUB metadata, not filename.
 
 ## Learned Workspace Facts
 
 - Personal comprehensible-input app modeled on LingQ: import content, timed transcript reader, click-to-gloss, global word status map.
 - Target learning language for v1 is Dutch.
-- Local stack: `backend/` FastAPI + SQLite (managed with uv); `frontend/` React + Vite + shadcn/ui; yt-dlp; optional faster-whisper; Gemini for gloss/TTS/STT when keyed; Ollama and Piper as fallbacks; API on :8000, UI on :5173 in dev.
-- Reader chrome: YouTube-like Layout C (center stage, right word panel + lesson list, bottom transport bar).
+- Local stack: `backend/` FastAPI + SQLite (managed with uv); `frontend/` React + Vite + shadcn/ui; yt-dlp; optional faster-whisper; Gemini for gloss/TTS/STT when keyed; Ollama and Piper as fallbacks; API on :8001 (Vite proxies `/api` and `/media`), UI on :5173 in dev.
+- Reader chrome: YouTube-like Layout C (center stage, right word panel + lesson list, bottom transport bar); omit the top video stage when there is no video.
 - Word status tints: unknown blue, learning amber, known plain.
 - v1 constraints: single user/no auth; global vocab across the library; line-level A/V sync (not word karaoke); surface-form vocab keys (stemming later).
 - Design spec: `docs/superpowers/specs/2026-10-05-comprehensible-input-design.md`.

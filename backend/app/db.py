@@ -36,14 +36,25 @@ CREATE TABLE IF NOT EXISTS words (
   note TEXT,
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS chapters (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  lesson_id INTEGER NOT NULL REFERENCES lessons(id),
+  idx INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  html TEXT NOT NULL,
+  text TEXT NOT NULL DEFAULT ''
+);
 """
 
 
 def get_connection(db_path: str) -> sqlite3.Connection:
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    # check_same_thread=False: FastAPI runs sync routes in a threadpool. Prefer a
+    # fresh connection per long read (see get_lesson); don't share one conn across threads.
     conn = sqlite3.connect(db_path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA journal_mode=WAL")
     return conn
 
 
@@ -54,6 +65,9 @@ def init_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE lessons ADD COLUMN completed INTEGER NOT NULL DEFAULT 0"
         )
+    seg_cols = {row[1] for row in conn.execute("PRAGMA table_info(segments)")}
+    if "chapter_id" not in seg_cols:
+        conn.execute("ALTER TABLE segments ADD COLUMN chapter_id INTEGER")
     conn.commit()
 
 

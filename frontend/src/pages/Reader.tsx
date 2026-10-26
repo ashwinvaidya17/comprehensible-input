@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { BookOpen, Check, Clock3, LoaderCircle, Pause, Play, Sparkles } from "lucide-react"
 
 import {
@@ -12,6 +12,7 @@ import {
   type Word,
   type WordStatus,
 } from "@/api"
+import { EpubChapter } from "@/components/EpubChapter"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Separator } from "@/components/ui/separator"
@@ -108,8 +109,20 @@ export function Reader() {
   const [playing, setPlaying] = useState(false)
   const [loadingWord, setLoadingWord] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [chapterIdx, setChapterIdx] = useState(0)
   const videoId = youtubeVideoId(lesson?.source_url)
   const isYouTube = lesson?.source_type === "youtube" && Boolean(videoId)
+  const isEpub = lesson?.source_type === "epub" && (lesson.chapters?.length ?? 0) > 0
+  const chapters = lesson?.chapters ?? []
+  const activeChapter = chapters[chapterIdx] ?? chapters[0] ?? null
+  const activeSegmentId = lesson?.segments[currentSegment]?.id ?? null
+  const epubStatusByKey = useMemo(() => {
+    const map = new Map<string, WordStatus>()
+    for (const segment of lesson?.segments ?? []) {
+      for (const token of segment.tokens) map.set(token.key, token.status)
+    }
+    return map
+  }, [lesson?.segments])
 
   useEffect(() => {
     const onHashChange = () => {
@@ -134,6 +147,7 @@ export function Reader() {
     setCurrentSegment(0)
     setCurrentTime(0)
     setPlaying(false)
+    setChapterIdx(0)
     getLesson(lessonId)
       .then((nextLesson) => {
         if (cancelled) return
@@ -212,8 +226,32 @@ export function Reader() {
       const index = current.segments.findIndex(
         (segment) => seconds * 1000 >= segment.start_ms && seconds * 1000 < segment.end_ms,
       )
-      if (index >= 0) setCurrentSegment(index)
+      if (index >= 0) {
+        setCurrentSegment(index)
+        const chapterId = current.segments[index]?.chapter_id
+        if (chapterId != null && current.chapters?.length) {
+          const nextChapter = current.chapters.findIndex((ch) => ch.id === chapterId)
+          if (nextChapter >= 0) setChapterIdx(nextChapter)
+        }
+      }
     }
+  }
+
+  async function selectEpubWord(surface: string, key: string) {
+    const tokenFromLesson = lesson?.segments
+      .flatMap((segment, segmentIndex) =>
+        segment.tokens.map((token) => ({ ...token, segmentIndex })),
+      )
+      .find((token) => token.key === key)
+    const token: Token = tokenFromLesson ?? {
+      idx: 0,
+      surface,
+      key,
+      status: "unknown",
+      gloss: null,
+      note: null,
+    }
+    await selectWord(token, tokenFromLesson?.segmentIndex ?? currentSegment)
   }
 
   function seek(seconds: number) {
@@ -346,89 +384,124 @@ export function Reader() {
 
       <main className="mx-auto grid max-w-[1500px] gap-4 p-4 pb-24 lg:grid-cols-[minmax(0,1fr)_340px]">
         <section className="min-w-0 space-y-4">
-          <div className="relative aspect-video overflow-hidden rounded-2xl bg-stone-900 text-white shadow-sm">
-            {isYouTube ? (
+          {isYouTube && (
+            <div className="relative aspect-video overflow-hidden rounded-2xl bg-stone-900 text-white shadow-sm">
               <div
                 ref={ytHostRef}
                 className="absolute inset-0 [&_iframe]:h-full [&_iframe]:w-full"
               />
-            ) : (
-              <>
-                <div className="absolute inset-0 bg-[radial-gradient(circle_at_70%_25%,rgba(56,189,248,0.25),transparent_35%),linear-gradient(135deg,#1c1917,#292524)]" />
-                <div className="absolute inset-0 grid place-items-center">
-                  <button type="button" onClick={togglePlayback} disabled={!canPlay} className="text-center disabled:cursor-default">
-                    <span className="mx-auto mb-4 grid size-16 place-items-center rounded-full bg-white/15 backdrop-blur">
-                      {playing ? <Pause className="size-7 fill-white" /> : <Play className="ml-1 size-7 fill-white" />}
-                    </span>
-                    <p className="text-lg font-medium">{lesson?.title ?? "Kies of importeer een les"}</p>
-                    {lesson && <p className="mt-1 text-sm text-white/60">Tekstles</p>}
-                  </button>
-                </div>
-                {source && (
-                  <audio
-                    ref={audioRef}
-                    src={source}
-                    onPlay={() => setPlaying(true)}
-                    onPause={() => setPlaying(false)}
-                    onLoadedMetadata={(event) => setDuration(event.currentTarget.duration)}
-                    onTimeUpdate={(event) => updatePlaybackTime(event.currentTarget.currentTime)}
-                    onEnded={() => setPlaying(false)}
-                  />
-                )}
-              </>
-            )}
-          </div>
+            </div>
+          )}
+          {!isYouTube && source && (
+            <audio
+              ref={audioRef}
+              src={source}
+              className="hidden"
+              onPlay={() => setPlaying(true)}
+              onPause={() => setPlaying(false)}
+              onLoadedMetadata={(event) => setDuration(event.currentTarget.duration)}
+              onTimeUpdate={(event) => updatePlaybackTime(event.currentTarget.currentTime)}
+              onEnded={() => setPlaying(false)}
+            />
+          )}
 
           <section className="rounded-2xl border bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b px-5 py-4">
-              <div>
-                <h1 className="font-semibold">Transcript</h1>
-                <p className="text-sm text-muted-foreground">Klik op een regel om te zoeken, of op een woord voor de betekenis</p>
+            <div className="flex items-center justify-between gap-3 border-b px-5 py-4">
+              <div className="min-w-0">
+                <h1 className="truncate font-semibold">
+                  {isEpub ? (lesson?.title ?? "E-book") : "Transcript"}
+                </h1>
+                <p className="text-sm text-muted-foreground">
+                  {isEpub
+                    ? "Klik op een woord voor de betekenis · audio onderaan"
+                    : "Klik op een regel om te zoeken, of op een woord voor de betekenis"}
+                </p>
               </div>
-              <div className="flex gap-3 text-xs text-muted-foreground">
+              <div className="flex shrink-0 gap-3 text-xs text-muted-foreground">
                 <span><i className="mr-1 inline-block size-2 rounded-full bg-sky-300" />Nieuw</span>
                 <span><i className="mr-1 inline-block size-2 rounded-full bg-amber-300" />Leren</span>
               </div>
             </div>
-            <ScrollArea className="h-[340px]">
-              <div className="space-y-1 p-3">
-                {lesson?.segments.map((segment, segmentIndex) => (
-                  <div
-                    key={segment.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => seek(segment.start_ms / 1000)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") seek(segment.start_ms / 1000)
-                    }}
-                    className={cn(
-                      "flex w-full gap-4 rounded-xl px-3 py-4 text-left transition-colors hover:bg-stone-50",
-                      segmentIndex === currentSegment && "bg-sky-50 ring-1 ring-inset ring-sky-100",
-                    )}
-                  >
-                    <span className="w-10 pt-1 font-mono text-xs text-muted-foreground">
-                      {formatTime(segment.start_ms / 1000)}
-                    </span>
-                    <span className="flex-1 text-[1.05rem] leading-8">
-                      {segment.tokens.map((token) => (
+
+            {isEpub && chapters.length > 0 ? (
+              <div className="flex h-[min(70vh,640px)] min-h-[420px] flex-col md:flex-row">
+                <nav className="max-h-40 w-full shrink-0 overflow-y-auto border-b md:max-h-none md:w-52 md:border-b-0 md:border-r">
+                  <ul className="space-y-0.5 p-2">
+                    {chapters.map((chapter, idx) => (
+                      <li key={chapter.id}>
                         <button
                           type="button"
-                          key={`${segment.id}-${token.idx}`}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            void selectWord(token, segmentIndex)
-                          }}
-                          className={cn("mr-1 rounded px-0.5 py-0.5 transition-colors", tint[token.status])}
+                          onClick={() => setChapterIdx(idx)}
+                          className={cn(
+                            "w-full rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-stone-50",
+                            idx === chapterIdx && "bg-sky-50 font-medium text-sky-950",
+                          )}
                         >
-                          {token.surface}
+                          {chapter.title}
                         </button>
-                      ))}
-                    </span>
+                      </li>
+                    ))}
+                  </ul>
+                </nav>
+                <ScrollArea className="min-h-0 flex-1">
+                  <div className="p-4">
+                    {activeChapter && (
+                      <EpubChapter
+                        key={activeChapter.id}
+                        html={activeChapter.html}
+                        statusByKey={epubStatusByKey}
+                        activeSegmentId={activeSegmentId}
+                        onWordClick={(surface, key) => void selectEpubWord(surface, key)}
+                      />
+                    )}
                   </div>
-                ))}
-                {!lesson && <p className="py-16 text-center text-sm text-muted-foreground">Selecteer een les in de bibliotheek.</p>}
+                </ScrollArea>
               </div>
-            </ScrollArea>
+            ) : (
+              <ScrollArea className="h-[420px]">
+                <div className="space-y-1 p-3">
+                  {lesson?.segments.map((segment, segmentIndex) => (
+                    <div
+                      key={segment.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => seek(segment.start_ms / 1000)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") seek(segment.start_ms / 1000)
+                      }}
+                      className={cn(
+                        "flex w-full gap-4 rounded-xl px-3 py-4 text-left transition-colors hover:bg-stone-50",
+                        segmentIndex === currentSegment && "bg-sky-50 ring-1 ring-inset ring-sky-100",
+                      )}
+                    >
+                      <span className="w-10 pt-1 font-mono text-xs text-muted-foreground">
+                        {formatTime(segment.start_ms / 1000)}
+                      </span>
+                      <span className="flex-1 text-[1.05rem] leading-8">
+                        {segment.tokens.map((token) => (
+                          <button
+                            type="button"
+                            key={`${segment.id}-${token.idx}`}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              void selectWord(token, segmentIndex)
+                            }}
+                            className={cn("mr-1 rounded px-0.5 py-0.5 transition-colors", tint[token.status])}
+                          >
+                            {token.surface}
+                          </button>
+                        ))}
+                      </span>
+                    </div>
+                  ))}
+                  {!lesson && (
+                    <p className="py-16 text-center text-sm text-muted-foreground">
+                      Selecteer een les in de bibliotheek.
+                    </p>
+                  )}
+                </div>
+              </ScrollArea>
+            )}
           </section>
         </section>
 

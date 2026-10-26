@@ -29,7 +29,7 @@ Terminal 1 — API:
 
 ```bash
 cd backend
-uv run uvicorn app.main:app --reload --port 8000
+uv run uvicorn app.main:app --reload --port 8001
 ```
 
 Terminal 2 — UI:

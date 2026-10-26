@@ -20,6 +20,7 @@ export type Segment = {
   start_ms: number
   end_ms: number
   text: string
+  chapter_id?: number | null
   tokens: Token[]
 }
 
@@ -36,18 +37,29 @@ export type LessonSummary = {
   created_at: string
 }
 
+export type Chapter = {
+  id: number
+  idx: number
+  title: string
+  html: string
+}
+
 export type Lesson = LessonSummary & {
   segments: Segment[]
+  chapters?: Chapter[]
 }
 
 export type LessonStatus = Pick<LessonSummary, "status" | "progress" | "error">
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const isForm = typeof FormData !== "undefined" && init?.body instanceof FormData
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: init?.body
-      ? { "content-type": "application/json", ...init.headers }
-      : init?.headers,
+    headers: isForm
+      ? init.headers
+      : init?.body
+        ? { "content-type": "application/json", ...init.headers }
+        : init?.headers,
   })
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { detail?: unknown } | null
@@ -81,6 +93,13 @@ export const importTextLesson = (
     method: "POST",
     body: JSON.stringify(body),
   })
+
+export const importEpubLesson = (title: string, file: File) => {
+  const body = new FormData()
+  body.append("title", title)
+  body.append("file", file)
+  return request<{ id: number }>("/lessons/text", { method: "POST", body })
+}
 
 export const importYouTubeLesson = (url: string) =>
   request<{ id: number }>("/lessons/youtube", {
