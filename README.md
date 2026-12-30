@@ -33,18 +33,18 @@ Whisper models download automatically on first YouTube import (`small` model).
 
 ## Run
 
-Terminal 1 — API:
+With [`just`](https://github.com/casey/just):
 
 ```bash
-cd backend
-uv run uvicorn app.main:app --reload --port 8001
+just install   # one-time
+just run       # API (:8000) + UI (:5173) together
 ```
 
-Terminal 2 — UI:
+Or run them separately in two terminals:
 
 ```bash
-cd frontend
-npm run dev
+cd backend && uv run uvicorn app.main:app --reload --port 8000
+cd frontend && npm run dev
 ```
 
 Open http://localhost:5173
