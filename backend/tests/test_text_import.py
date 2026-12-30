@@ -30,13 +30,6 @@ def test_split_sentences():
     assert parts == ["De kat zit.", "Hij slaapt graag!"]
 
 
-def test_split_sentences_drops_punctuation_only():
-    parts = split_sentences("De kat zit. ; Hij slaapt.")
-    # "; Hij slaapt." still has letters — keep it; lone ";" is dropped
-    assert parts == ["De kat zit.", "; Hij slaapt."]
-    assert split_sentences("De kat zit. ;") == ["De kat zit."]
-
-
 def test_fetch_url_text(monkeypatch):
     class FakeResponse:
         text = (

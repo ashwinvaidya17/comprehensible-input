@@ -1,13 +1,14 @@
 # Comprehensible Input
 
-Local Dutch learning app: import YouTube, pasted text, or `.epub`, read with line-synced audio, click words for Gemini (or Ollama) glosses.
+Local Dutch learning app: import YouTube, pasted text, or `.epub`, read with line-synced audio, click words for Ollama glosses.
 
 ## Prerequisites
 
 - Python 3.12+
 - Node.js 20+
-- [Gemini API key](https://aistudio.google.com/apikey) — glosses, text-lesson TTS, and YouTube STT when Whisper isn’t installed
-- Optional: [Ollama](https://ollama.com/) glosses; [Piper](https://github.com/rhasspy/piper) TTS; [faster-whisper](https://github.com/SYSTRAN/faster-whisper) via `--extra ml`
+- [Ollama](https://ollama.com/) — word glosses (`ollama pull llama3.2`)
+- [Piper](https://github.com/rhasspy/piper) + Dutch voice model — text lesson TTS (optional; stub audio without it)
+- [faster-whisper](https://github.com/SYSTRAN/faster-whisper) — YouTube transcription (via optional `ml` deps)
 
 ## Install
 
@@ -21,7 +22,14 @@ cd ../frontend
 npm install
 ```
 
-With `GEMINI_API_KEY` in `.env`: glosses → `gemini-3.8-flash`, TTS → `gemini-3.8-flash-lite-tts`, YouTube STT → `gemini-3.5-transcribe` when Whisper isn’t installed. Force providers with `GLOSS_PROVIDER` / `TTS_PROVIDER` / `TRANSCRIBE_PROVIDER`.
+Dutch Piper voice model goes under `models/` (gitignored). Point the API at it when starting:
+
+```bash
+export PIPER_MODEL=$PWD/models/nl_NL-ronnie-medium.onnx   # from repo root
+# piper CLI comes from the tts extra (`uv run` puts it on PATH)
+```
+
+Whisper models download automatically on first YouTube import (`small` model).
 
 ## Run
 
@@ -43,23 +51,19 @@ Open http://localhost:5173
 
 ## Environment variables
 
-Copy `.env.example` → `.env` at the repo root (gitignored). The backend loads it on startup.
-
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `GEMINI_API_KEY` | Google AI Studio key | unset → Ollama glosses + stub/Piper TTS |
-| `GEMINI_MODEL` | Gloss model | `gemini-3.8-flash` |
-| `GEMINI_TTS_MODEL` | TTS model | `gemini-3.8-flash-lite-tts` |
-| `GEMINI_TTS_VOICE` | Prebuilt voice name | `Kore` |
-| `GEMINI_TRANSCRIBE_MODEL` | YouTube STT model | `gemini-3.5-transcribe` |
-| `GEMINI_TRANSCRIBE_FALLBACK_MODEL` | Used after 503/429 on STT | `GEMINI_MODEL` / `gemini-3.8-flash` |
-| `GLOSS_PROVIDER` | Force `gemini` or `ollama` | auto (Gemini if key set) |
-| `TTS_PROVIDER` | Force `gemini` or `piper` | auto (Gemini if key set) |
-| `TRANSCRIBE_PROVIDER` | Force `gemini` or `whisper` | whisper if installed, else Gemini |
-| `PIPER_MODEL` | Piper `.onnx` path (if using Piper) | unset → stub when no Gemini |
 | `PIPER_BIN` | Piper executable | `piper` |
-| `OLLAMA_MODEL` | Ollama gloss model | `llama3.2` |
-| `OLLAMA_URL` | Ollama base URL | `http://127.0.0.1:11434` |
+| `PIPER_MODEL` | Path to Piper `.onnx` voice model | unset → stub TTS |
+| `OLLAMA_MODEL` | Ollama model for word glosses | `llama3.2` |
+
+Example:
+
+```bash
+export PIPER_BIN=/usr/local/bin/piper
+export PIPER_MODEL=$HOME/voices/nl_NL-mls-medium.onnx
+export OLLAMA_MODEL=llama3.2
+```
 
 ## Import API
 
@@ -67,27 +71,9 @@ Copy `.env.example` → `.env` at the repo root (gitignored). The backend loads 
 - `POST /api/lessons/youtube` — JSON `{"url"}`
 - `DELETE /api/lessons/{id}` — remove lesson, segments, tokens, and media file
 
-## Production (Raspberry Pi + Cloudflare Tunnel)
-
-Serve API, media, and the built UI from one process on **port 8001** (so 8000 can stay free):
-
-```bash
-# On the Pi (or build dist elsewhere and copy it)
-cd frontend && npm ci && npm run build
-cd ../backend && uv sync              # add --extra ml only if you want local Whisper
-
-# Edit paths/User in deploy/comprehensible-input.service, then:
-sudo cp deploy/comprehensible-input.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now comprehensible-input
-```
-
-Point Cloudflare Tunnel hostname `lang.ashwinvaidya.com` → `http://127.0.0.1:8001`.
-
 ## Tests
 
 ```bash
 cd backend && uv run pytest -v
 cd ../frontend && npm test
 ```
-
